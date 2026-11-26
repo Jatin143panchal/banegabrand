@@ -8,14 +8,14 @@ import { formatDistanceToNow } from "date-fns";
 
 interface ActivityLog {
   id: string;
-  lead_id: string;
+  leads: { name: string } | null;
   user_id: string;
   action: string;
   details: string | null;
   created_at: string;
 }
 
-interface Lead { id: string; name: string; }
+
 
 const actionLabels: Record<string, string> = {
   viewed: "Viewed lead",
@@ -29,30 +29,21 @@ const actionLabels: Record<string, string> = {
 export default function LeadActivityFeed() {
   const { data: profiles = [] } = useAllProfiles();
   const { data: logs = [], isLoading } = useQuery({
-    queryKey: ["lead_activity_log"],
+    queryKey: ["lead_activity_log", "feed"],
     queryFn: async () => {
       const { data, error } = await supabase
         .from("lead_activity_log")
-        .select("*")
+        .select("id,user_id,action,details,created_at,leads(name)")
         .order("created_at", { ascending: false })
         .limit(50);
       if (error) throw error;
-      return data as ActivityLog[];
+      return data as unknown as ActivityLog[];
     },
   });
 
-  const { data: leads = [] } = useQuery({
-    queryKey: ["admin", "leads"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("leads").select("id, name");
-      if (error) throw error;
-      return data as Lead[];
-    },
-  });
 
   const nameOf = (uid: string) =>
     (profiles as { user_id: string; display_name: string | null }[]).find((p) => p.user_id === uid)?.display_name || "Unknown";
-  const leadName = (id: string) => leads.find((l) => l.id === id)?.name || "Lead";
 
   if (isLoading) {
     return (
@@ -78,7 +69,7 @@ export default function LeadActivityFeed() {
             <div className="min-w-0">
               <p className="text-sm font-medium">{nameOf(log.user_id)}</p>
               <p className="text-xs text-muted-foreground">
-                {actionLabels[log.action] || log.action} — <span className="font-medium">{leadName(log.lead_id)}</span>
+                {actionLabels[log.action] || log.action} — <span className="font-medium">{log.leads?.name || "Lead"}</span>
               </p>
               {log.details && <p className="text-xs text-muted-foreground mt-1 truncate">{log.details}</p>}
             </div>

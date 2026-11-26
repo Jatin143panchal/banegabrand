@@ -1,3 +1,16 @@
+import { mergeLeadChanges, type LeadChange } from "@/lib/mergeLeadChanges";
+import {
+  type LeadSection,
+  isConvertedLead,
+  isDeletedLead,
+  isLostLead,
+  isMeetingBookedLead,
+  matchesLeadSection,
+  restoredBusinessStatus,
+} from "@/lib/leadViews";
+import { LeadAssignmentReview, type AssignmentRequest } from "@/components/LeadAssignmentReview";
+import { useConfirm } from "@/components/ConfirmDialog";
+import { checkLeadRecipient, crmToday, dueFollowup } from "@/lib/followups";
 import { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -9,7 +22,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Dialog
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Progress } from "@/components/ui/progress";
-import { useCanAssignTasks, useAllProfiles, isUserAdmin } from "@/hooks/useAdmin";
+import { useCanAssignTasks, useAllProfiles } from "@/hooks/useAdmin";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLeadActivityLogger } from "@/hooks/useLeadActivity";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -21,18 +34,15 @@ import {
   Flame, Snowflake, Sun, ChevronLeft, ChevronRight,
   AlertTriangle, RefreshCw, CheckCircle2, ArrowRight, Radio, BarChart3,
   PieChart, PieChartIcon, ChartColumn, ShieldCheck,
-  PhoneCall, Layers, ChevronDown, ChevronUp
+  PhoneCall, Layers, ChevronDown, ChevronUp, RotateCcw
 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import LeadCommentsPanel from "@/components/LeadCommentsPanel";
-import { useBulkAssignLeads } from "@/hooks/useLeadComments";
+import { Constants, type Database } from "@/integrations/supabase/types";
 import { isToday, isPast, isFuture, subDays, format, startOfDay } from "date-fns";
 import { toast } from "sonner";
-import * as XLSX from "xlsx";
-import {
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
-  PieChart as RePieChart, Pie, Cell, Legend, LineChart, Line
-} from 'recharts';
+
+
 
 // ── Stages config ─────────────────────────────────────────────────────────────
 const DEFAULT_LEAD_STAGE = "new";
@@ -54,17 +64,10 @@ const LEAD_TEMPERATURE = [
   { value: "cold",  label: "❄️ Cold",  color: "#3b82f6", bg: "#eff6ff" },
 ];
 
-const LEAD_STATUSES = [
-  { value: "ringing",            label: "Ringing"           },
-  { value: "callback",           label: "Callback"          },
-  { value: "dp",                 label: "DP"                },
-  { value: "vms",                label: "VMS"               },
-  { value: "pg",                 label: "PG"                },
-  { value: "converted",          label: "Converted"         },
-  { value: "lost",               label: "Lost"              },
-  { value: "meeting_booked",     label: "Meeting Booked"    },
-  { value: "business_generated", label: "Business Generated"},
-];
+type LeadStatus = Database["public"]["Enums"]["lead_status"];
+const LEAD_STATUSES = Constants.public.Enums.lead_status.map(value => ({
+  value, label: value.replace(/_/g, " ").replace(/^./, char => char.toUpperCase()),
+}));
 
 const SUB_STAGES: Record<string, { value: string; label: string }[]> = {
   ringing:  [
@@ -199,14 +202,10 @@ function getFollowupBucket(nextCallDate: string | null | undefined): "overdue" |
   if (!nextCallDate) return null;
   const parsed = parseSafeDate(nextCallDate);
   if (!parsed) return null;
-  const d = startOfDay(parsed).getTime();
-  const todayTime = getTodayStartTime();
-  const diffDays = Math.floor((todayTime - d) / 86400000);
-  // upcoming = future, today = due today, overdue = 1 or 2 days past only
-  if (diffDays < 0) return "upcoming";
-  if (diffDays === 0) return "today";
-  if (diffDays >= 1 && diffDays <= 2) return "overdue";
-  return null; // 3+ days past → follow-up list se hata do
+  const scheduled = nextCallDate.slice(0, 10);
+  const today = crmToday();
+  if (scheduled < today) return "overdue";
+  return scheduled === today ? "today" : "upcoming";
 }
 
 /** Safe merge: never keep two rows with same id */
@@ -216,10 +215,7 @@ function dedupeLeads(rows: DbLead[]): DbLead[] {
   for (const l of rows) {
     if (!l?.id || seen.has(l.id)) continue;
     seen.add(l.id);
-    out.push({
-      ...l,
-      stage: l.stage === "New" ? "new" : l.stage,
-    });
+    out.push(l.stage === "New" ? { ...l, stage: "new" } : l);
   }
   return out;
 }
@@ -323,6 +319,15 @@ function FollowupPill({ nextCallDate }: { nextCallDate: string | null | undefine
 }
 
 // ── Follow-up Section ──────────────────────────────────────────────────────
+function LeadSearch({ initialValue, onSearch }: { initialValue: string; onSearch: (value: string) => void }) {
+  const [value, setValue] = useState(initialValue);
+  useEffect(() => {
+    const timer = window.setTimeout(() => onSearch(value), 150);
+    return () => window.clearTimeout(timer);
+  }, [value, onSearch]);
+  return <Input aria-label="Search leads" placeholder="Search leads..." value={value} onChange={event => setValue(event.target.value)} className="pl-9" />;
+}
+
 function FollowUpSection({
   leads,
   onOpenLead,
@@ -330,15 +335,17 @@ function FollowUpSection({
   leads: DbLead[];
   onOpenLead: (lead: DbLead) => void;
 }) {
+  const logCallActivity = useLeadActivityLogger();
   const [bucketFilter, setBucketFilter] = useState<"all" | "overdue" | "today" | "upcoming">("all");
   const [fuDateFrom, setFuDateFrom] = useState("");
   const [fuDateTo, setFuDateTo] = useState("");
+  const [page, setPage] = useState(0);
   const [collapsed, setCollapsed] = useState(false);
 
   const followupLeads = useMemo(() => {
     return leads
       .filter(l => !!l.next_call_date)
-      .filter(l => l.stage !== "converted" && l.stage !== "lost")
+      .filter(l => l.stage !== "converted" && l.stage !== "lost" && l.status !== "converted" && l.status !== "lost")
       .filter(l => {
         const bucket = getFollowupBucket(l.next_call_date);
         if (!bucket) return false;
@@ -358,12 +365,16 @@ function FollowUpSection({
       .sort((a, b) => (parseSafeDate(a.next_call_date)?.getTime() ?? 0) - (parseSafeDate(b.next_call_date)?.getTime() ?? 0));
   }, [leads, bucketFilter, fuDateFrom, fuDateTo]);
 
+  const lastPage = Math.max(0, Math.ceil(followupLeads.length / 25) - 1);
+  const visiblePage = Math.min(page, lastPage);
+  useEffect(() => setPage(0), [bucketFilter, fuDateFrom, fuDateTo]);
+
   const counts = useMemo(() => {
     let overdue = 0;
     let today = 0;
     let upcoming = 0;
     for (const l of leads) {
-      if (!l.next_call_date || l.stage === "converted" || l.stage === "lost") continue;
+      if (!l.next_call_date || l.stage === "converted" || l.stage === "lost" || l.status === "converted" || l.status === "lost") continue;
       const b = getFollowupBucket(l.next_call_date);
       if (b === "overdue") overdue++;
       else if (b === "today") today++;
@@ -455,7 +466,7 @@ function FollowUpSection({
             </div>
           ) : (
             <div className="space-y-2">
-              {followupLeads.map(lead => {
+              {followupLeads.slice(visiblePage * 25, (visiblePage + 1) * 25).map(lead => {
                 const bucket = getFollowupBucket(lead.next_call_date);
                 const cfg = getFollowupBucketConfig(bucket);
                 const isUrgent = bucket === "today" || bucket === "overdue";
@@ -497,12 +508,13 @@ function FollowUpSection({
                     </div>
                     {lead.phone && (
                       <Button variant="ghost" size="icon" className="h-8 w-8 flex-shrink-0" asChild onClick={e => e.stopPropagation()}>
-                        <a href={`tel:${lead.phone}`}><Phone className="h-3.5 w-3.5" /></a>
+                        <a href={`tel:${lead.phone}`} onClick={() => logCallActivity(lead.id, "called", lead.phone || undefined)}><Phone className="h-3.5 w-3.5" /></a>
                       </Button>
                     )}
                   </div>
                 );
               })}
+              {lastPage > 0 && <div className="flex items-center justify-between gap-2 pt-2"><Button size="sm" variant="outline" disabled={!visiblePage} onClick={() => setPage(visiblePage - 1)}>Previous</Button><span className="text-xs text-muted-foreground">Page {visiblePage + 1} of {lastPage + 1}</span><Button size="sm" variant="outline" disabled={visiblePage === lastPage} onClick={() => setPage(visiblePage + 1)}>Next</Button></div>}
             </div>
           )}
         </CardContent>
@@ -516,12 +528,14 @@ function BulkDeleteDialog({
   open, 
   onClose, 
   onConfirm, 
-  count 
+  count,
+  permanent = false,
 }: { 
   open: boolean; 
   onClose: () => void; 
   onConfirm: () => void; 
   count: number;
+  permanent?: boolean;
 }) {
   return (
     <Dialog open={open} onOpenChange={onClose}>
@@ -529,28 +543,34 @@ function BulkDeleteDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-red-600">
             <AlertTriangle className="h-5 w-5" />
-            Bulk Delete Leads
+            {permanent ? "Permanently Delete Leads" : "Move Leads to Deleted"}
           </DialogTitle>
         </DialogHeader>
         <div className="py-4">
           <p className="text-sm mb-2">
-            Are you sure you want to delete <strong>{count}</strong> selected lead{count > 1 ? 's' : ''}?
+            {permanent
+              ? <>Are you sure you want to permanently delete <strong>{count}</strong> selected lead{count > 1 ? 's' : ''}?</>
+              : <>Move <strong>{count}</strong> selected lead{count > 1 ? 's' : ''} to the Deleted Leads tab?</>}
           </p>
           <p className="text-xs text-muted-foreground">
-            This action cannot be undone. All lead data including comments and history will be permanently removed.
+            {permanent
+              ? "This action cannot be undone. All lead data including comments and history will be permanently removed."
+              : "You can restore these leads later from the Deleted Leads tab."}
           </p>
-          <div className="mt-4 p-3 bg-red-50 rounded-lg border border-red-200">
-            <p className="text-xs text-red-600 flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4" />
-              Warning: This will permanently delete all selected leads
-            </p>
-          </div>
+          {permanent && (
+            <div className="mt-4 p-3 bg-red-50 rounded-lg border border-red-200">
+              <p className="text-xs text-red-600 flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4" />
+                Warning: This will permanently delete all selected leads
+              </p>
+            </div>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button variant="destructive" onClick={onConfirm}>
             <Trash2 className="mr-2 h-4 w-4" />
-            Delete {count} Lead{count > 1 ? 's' : ''}
+            {permanent ? `Delete Permanently (${count})` : `Move ${count} Lead${count > 1 ? 's' : ''}`}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -626,12 +646,12 @@ function BulkStageChangeDialog({
             {subStages.length > 0 && (
               <div className="space-y-2">
                 <Label>Sub Stage (Optional)</Label>
-                <Select value={selectedSubStage} onValueChange={setSelectedSubStage}>
+                <Select value={selectedSubStage || "none"} onValueChange={value => setSelectedSubStage(value === "none" ? "" : value)}>
                   <SelectTrigger>
                     <SelectValue placeholder="Select sub stage..." />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="">None</SelectItem>
+                    <SelectItem value="none">None</SelectItem>
                     {subStages.map(s => (
                       <SelectItem key={s.value} value={s.value}>
                         {s.label}
@@ -672,33 +692,24 @@ export default function Leads() {
   const { data: canAssign, isLoading: rolesLoading } = useCanAssignTasks();
   const { data: profiles = [] } = useAllProfiles();
   const logActivity = useLeadActivityLogger();
+  const confirmAction = useConfirm();
   
   const queryClient = useQueryClient();
-  const queryKey = useMemo(() => ["global_leads_cache", user?.id], [user?.id]);
+  const queryKey = useMemo(() => ["global_leads_cache", user?.id, canAssign], [user?.id, canAssign]);
   
+  const syncKey = useMemo(() => ["leads-last-full-sync", user?.id, canAssign], [user?.id, canAssign]);
   const [leads, _setLeads] = useState<DbLead[]>(() => {
     const memory = queryClient.getQueryData<DbLead[]>(queryKey);
-    if (memory && memory.length > 0) return memory;
+    if (memory) return memory;
     if (typeof window !== "undefined") {
       try {
-        const key = user?.id ? `banega_leads_cache_${user.id}` : "banega_leads_cache_last";
-        const stored = localStorage.getItem(key) || localStorage.getItem("banega_leads_cache_last")
-          || sessionStorage.getItem(key) || sessionStorage.getItem("banega_leads_cache_last");
+        if (!user?.id) return [];
+        const stored = localStorage.getItem(`banega_leads_cache_${user.id}_${canAssign ? "team" : "assigned"}`);
         if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+          const rows = JSON.parse(stored);
+          if (Array.isArray(rows)) return rows;
         }
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (k && k.startsWith("banega_leads_cache")) {
-            const raw = localStorage.getItem(k);
-            if (raw) {
-              const p = JSON.parse(raw);
-              if (Array.isArray(p) && p.length > 0) return p;
-            }
-          }
-        }
-      } catch (e) {}
+      } catch { /* Fetch fresh data if storage is unavailable. */ }
     }
     return [];
   });
@@ -706,49 +717,22 @@ export default function Leads() {
   const leadsRef = useRef(leads);
   leadsRef.current = leads;
   
-  const setLeads = useCallback((updater: React.SetStateAction<DbLead[]>) => {
-    _setLeads((prev) => {
-      const next = typeof updater === "function" ? (updater as any)(prev) : updater;
-      queryClient.setQueryData(queryKey, next);
-      if (typeof window !== "undefined") {
-        try {
-          const sliceJson = JSON.stringify(next.slice(0, 1000));
-          if (user?.id) {
-            localStorage.setItem(`banega_leads_cache_${user.id}`, sliceJson);
-          }
-          localStorage.setItem("banega_leads_cache_last", sliceJson);
-        } catch (e) {}
-      }
-      return next;
-    });
-  }, [queryClient, queryKey, user?.id]);
-
-  // If we have cached leads, start with isLoading = false so it renders instantly (0ms)
-  const [isLoading, setIsLoading] = useState(() => {
-    if (queryClient.getQueryData(queryKey)) return false;
-    if (typeof window !== "undefined") {
+  const setLeads = _setLeads;
+  useEffect(() => {
+    queryClient.setQueryData(queryKey, leads);
+    if (!user?.id) return;
+    const timer = window.setTimeout(() => {
       try {
-        const key = user?.id ? `banega_leads_cache_${user.id}` : "banega_leads_cache_last";
-        const stored = localStorage.getItem(key) || localStorage.getItem("banega_leads_cache_last")
-          || sessionStorage.getItem(key) || sessionStorage.getItem("banega_leads_cache_last");
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) return false;
-        }
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (k && k.startsWith("banega_leads_cache")) {
-            const raw = localStorage.getItem(k);
-            if (raw) {
-              const p = JSON.parse(raw);
-              if (Array.isArray(p) && p.length > 0) return false;
-            }
-          }
-        }
-      } catch (e) {}
-    }
-    return false;
-  });
+        localStorage.setItem(`banega_leads_cache_${user.id}_${canAssign ? "team" : "assigned"}`, JSON.stringify(leads.slice(0, 50)));
+      } catch { /* Storage can be unavailable in private browsing. */ }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [leads, queryClient, queryKey, user?.id, canAssign]);
+
+  const [syncState, setSyncState] = useState<"loading" | "ready" | "error">(() =>
+    queryClient.getQueryData(queryKey) && Date.now() - (queryClient.getQueryData<number>(syncKey) ?? 0) < 30_000 ? "ready" : "loading");
+  const [isLoading, setIsLoading] = useState(leads.length === 0 && syncState !== "ready");
+  const changesDuringFetch = useRef<LeadChange<DbLead>[] | null>(null);
 
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage] = useState(50);
@@ -756,7 +740,7 @@ export default function Leads() {
   const [bulkDeleteDialogOpen, setBulkDeleteDialogOpen] = useState(false);
   const [bulkStageDialogOpen, setBulkStageDialogOpen] = useState(false);
 
-  const [searchInput, setSearchInput] = useState("");
+  const [searchReset, setSearchReset] = useState(0);
   const [search, setSearch] = useState("");
 
   const canAssignRef = useRef(canAssign);
@@ -764,14 +748,16 @@ export default function Leads() {
   const userRef = useRef(user);
   userRef.current = user;
 
-  useEffect(() => {
-    const timeoutId = setTimeout(() => {
-      setSearch(searchInput);
-    }, 200);
-    return () => clearTimeout(timeoutId);
-  }, [searchInput]);
 
+  const activeFetch = useRef(0);
+  const fetchController = useRef<AbortController | null>(null);
   const fetchLeads = useCallback(async (silent = false) => {
+    const request = ++activeFetch.current;
+    fetchController.current?.abort();
+    const controller = new AbortController();
+    fetchController.current = controller;
+    changesDuringFetch.current = [];
+    setSyncState("loading");
     try {
       const hasCachedData = leadsRef.current.length > 0 || !!queryClient.getQueryData(queryKey);
       
@@ -780,22 +766,23 @@ export default function Leads() {
         setIsLoading(true);
       }
       
-      const isAdmin = !!canAssignRef.current || isUserAdmin(userRef.current);
+      const isAdmin = !!canAssignRef.current;
       
-      // ⚡ STEP 1: Fast initial batch of 1,000 leads + exact count in single query
+      const firstPageSize = 50;
       const BATCH_SIZE = 1000;
       let firstQuery = supabase
         .from("leads")
         .select("*", { count: "exact" })
-        .order("created_at", { ascending: false })
-        .range(0, BATCH_SIZE - 1);
+        .order("created_at", { ascending: false }).order("id")
+        .range(0, firstPageSize - 1);
 
       // Only restrict query if we are certain the user is a non-admin employee and roles are not loading
-      if (!isAdmin && !rolesLoading && userRef.current?.id) {
+      if (!isAdmin && userRef.current?.id) {
         firstQuery = firstQuery.eq("assigned_to", userRef.current.id);
       }
 
-      const { data: firstData, count: totalCount, error: firstError } = await firstQuery;
+      const { data: firstData, count: totalCount, error: firstError } = await firstQuery.abortSignal(controller.signal);
+      if (request !== activeFetch.current) return [];
       if (firstError) {
         console.error("❌ Supabase error on first batch:", firstError);
         throw firstError;
@@ -803,25 +790,22 @@ export default function Leads() {
 
       const firstRows = (firstData as DbLead[]) || [];
       
-      // 🚀 TURANT DIKHE: Immediately show initial 1000 rows and remove loading spinner!
-      setLeads((prev) => {
-        if (prev.length === 0) return firstRows;
-        return dedupeLeads([...firstRows, ...prev]);
-      });
+      if (!leadsRef.current.length) setLeads(mergeLeadChanges(firstRows, changesDuringFetch.current));
       setIsLoading(false);
 
       // If database has fewer than BATCH_SIZE or totalCount is known and <= BATCH_SIZE, all leads are already loaded!
-      if (firstRows.length < BATCH_SIZE || (typeof totalCount === "number" && totalCount <= BATCH_SIZE)) {
-        if (firstRows.length > 0 || !hasCachedData) {
-          setLeads(firstRows);
-        }
-        return firstRows;
+      if (firstRows.length < firstPageSize || (typeof totalCount === "number" && totalCount <= firstPageSize)) {
+        const rows = mergeLeadChanges(firstRows, changesDuringFetch.current);
+        setLeads(rows);
+        queryClient.setQueryData(syncKey, Date.now());
+        setSyncState("ready");
+        return rows;
       }
 
       // ⚡ STEP 2: Concurrently fetch ALL remaining leads in fast parallel waves (4,000 leads per wave)
       // No 4,000 lead limit — dynamically fetches every single lead up to totalCount (or end of table)
-      let allRows: DbLead[] = [...firstRows];
-      let currentOffset = BATCH_SIZE;
+      const allRows: DbLead[] = [...firstRows];
+      let currentOffset = firstPageSize;
       const PARALLEL_WAVE_SIZE = 4; // 4 concurrent requests per wave
       let hasMore = true;
 
@@ -843,27 +827,25 @@ export default function Leads() {
           let q = supabase
             .from("leads")
             .select("*")
-            .order("created_at", { ascending: false })
+            .order("created_at", { ascending: false }).order("id")
             .range(from, to);
 
-          if (!isAdmin && !rolesLoading && userRef.current?.id) {
+          if (!isAdmin && userRef.current?.id) {
             q = q.eq("assigned_to", userRef.current.id);
           }
 
-          const { data, error } = await q;
-          if (error) {
-            console.warn(`Fetch batch ${from}-${to} error:`, error);
-            return [];
-          }
+          const { data, error } = await q.abortSignal(controller.signal);
+          if (error) throw error;
           return (data as DbLead[]) || [];
         });
 
         const waveResults = await Promise.all(wavePromises);
+        if (request !== activeFetch.current) return [];
         let hitLastBatch = false;
 
         for (const batch of waveResults) {
           if (batch.length > 0) {
-            allRows = allRows.concat(batch);
+            allRows.push(...batch);
           }
           if (batch.length < BATCH_SIZE) {
             hitLastBatch = true;
@@ -873,32 +855,45 @@ export default function Leads() {
         // Increment offset by total rows requested in this wave
         currentOffset += waveRanges.length * BATCH_SIZE;
 
-        // Progressively update leads table so users see leads appearing in real time!
-        const progressiveRows = dedupeLeads(allRows);
-        setLeads(progressiveRows);
 
         if (hitLastBatch || (typeof totalCount === "number" && currentOffset >= totalCount)) {
           hasMore = false;
         }
       }
 
-      const finalRows = dedupeLeads(allRows);
+      const finalRows = mergeLeadChanges(dedupeLeads(allRows), changesDuringFetch.current);
+      queryClient.setQueryData(syncKey, Date.now());
       setLeads(finalRows);
+      setSyncState("ready");
       return finalRows;
     } catch (error) {
-      console.error("❌ Error fetching leads:", error);
+      if (request !== activeFetch.current) return [];
+      console.error("Error fetching leads:", error);
+      setSyncState("error");
       toast.error("Failed to fetch leads");
       return [];
     } finally {
-      setIsLoading(false);
+      if (request === activeFetch.current) {
+        changesDuringFetch.current = null;
+        setIsLoading(false);
+      }
     }
-  }, [queryClient, queryKey, setLeads]);
+  }, [queryClient, queryKey, setLeads, syncKey]);
 
   useEffect(() => {
-    if (user?.id) {
-      fetchLeads(leadsRef.current.length > 0);
-    }
-  }, [user?.id, canAssign, fetchLeads]);
+    if (!user?.id || rolesLoading) return;
+    const completed = queryClient.getQueryData<number>(syncKey) ?? 0;
+    const remaining = completed + 30_000 - Date.now();
+    const refresh = () => { void fetchLeads(leadsRef.current.length > 0); };
+    let timer: number | undefined;
+    if (remaining > 0 && queryClient.getQueryData(queryKey)) timer = window.setTimeout(refresh, remaining);
+    else refresh();
+    return () => {
+      window.clearTimeout(timer);
+      activeFetch.current++;
+      fetchController.current?.abort();
+    };
+  }, [user?.id, rolesLoading, queryClient, queryKey, syncKey, fetchLeads]);
 
   // ⚡ ROCK-SOLID REALTIME: Stays connected without dropping on role changes
   useEffect(() => {
@@ -906,6 +901,8 @@ export default function Leads() {
 
     const channelName = `leads-changes-${user.id}`;
     let cancelled = false;
+    let pending: LeadChange<DbLead>[] = [];
+    let flushTimer: number | undefined;
 
     // Clean up leftover duplicate channels
     supabase
@@ -930,40 +927,29 @@ export default function Leads() {
           const currentIsAdmin = !!canAssignRef.current;
           const currentUserId = userRef.current?.id;
 
-          setLeads((prev) => {
-            switch (payload.eventType) {
-              case "INSERT": {
-                const row = payload.new as DbLead;
-                if (!row?.id) return prev;
-                if (prev.some((l) => l.id === row.id)) return prev;
-                if (!currentIsAdmin && currentUserId && !isLeadVisibleToEmployee(row, currentUserId)) {
-                  return prev;
-                }
-                const normalized = { ...row, stage: row.stage === "New" ? "new" : row.stage };
-                return [normalized, ...prev];
-              }
-              case "UPDATE": {
-                const row = payload.new as DbLead;
-                if (!row?.id) return prev;
-                const normalized = {
-                  ...row,
-                  stage: row.stage === "New" ? "new" : row.stage,
-                };
-                if (!currentIsAdmin && currentUserId && !isLeadVisibleToEmployee(normalized, currentUserId)) {
-                  return prev.filter((l) => l.id !== normalized.id);
-                }
-                const exists = prev.some((l) => l.id === normalized.id);
-                if (exists) {
-                  return prev.map((l) => (l.id === normalized.id ? normalized : l));
-                }
-                return [normalized, ...prev];
-              }
-              case "DELETE":
-                return prev.filter((l) => l.id !== (payload.old as any)?.id);
-              default:
-                return prev;
+          if (payload.eventType === "DELETE") {
+            if (payload.old.id) pending.push({ kind: "remove", id: payload.old.id });
+          } else {
+            const row = payload.new as DbLead;
+            if (!row?.id) return;
+            if (!currentIsAdmin && currentUserId && !isLeadVisibleToEmployee(row, currentUserId)) {
+              if (payload.eventType === "UPDATE") pending.push({ kind: "remove", id: row.id });
+            } else {
+              pending.push({
+                kind: payload.eventType === "INSERT" ? "insert" : "update",
+                row: row.stage === "New" ? { ...row, stage: "new" } : row,
+              });
             }
-          });
+          }
+          if (pending.length && flushTimer === undefined) {
+            flushTimer = window.setTimeout(() => {
+              const changes = pending;
+              pending = [];
+              flushTimer = undefined;
+              changesDuringFetch.current?.push(...changes);
+              setLeads(prev => mergeLeadChanges(prev, changes));
+            }, 32);
+          }
         }
       )
       .subscribe((status) => {
@@ -974,6 +960,7 @@ export default function Leads() {
 
     return () => {
       cancelled = true;
+      window.clearTimeout(flushTimer);
       supabase.removeChannel(channel);
     };
   }, [user?.id, setLeads]);
@@ -1001,6 +988,11 @@ export default function Leads() {
   const [lostLeadDialog, setLostLeadDialog] = useState<DbLead | null>(null);
 
   const [employeeFilter, setEmployeeFilter] = useState<string | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [detailed, setDetailed] = useState(false);
+  const [section, setSection] = useState<LeadSection>("directory");
+  const [assignment, setAssignment] = useState<AssignmentRequest | null>(null);
+  const [assigningId, setAssigningId] = useState<string | null>(null);
   const [exportStage, setExportStage] = useState("all");
   const [importSummary, setImportSummary] = useState<{ imported: number } | null>(null);
 
@@ -1026,11 +1018,18 @@ export default function Leads() {
   const [form, setForm] = useState(emptyForm);
 
 
+  const invalidateDashboardCounts = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ["admin", "dashboard-summary"] });
+    void queryClient.invalidateQueries({ queryKey: ["admin", "leads"] });
+  }, [queryClient]);
+
   const markLeadAsLost = useCallback(async (leadId: string, reason: string) => {
+    const target = leadsRef.current.find(l => l.id === leadId);
+    if (target?.assigned_to && dueFollowup(target, crmToday())) { toast.error("Log the due follow-up call before closing the lead."); return; }
     const lostDate = new Date().toISOString();
     const patch = {
       stage: "lost",
-      status: "lost",
+      status: "lost" as const,
       lost_reason: reason,
       lost_date: lostDate,
       business_status: "no-go",
@@ -1051,29 +1050,26 @@ export default function Leads() {
       if (error) throw error;
 
       logActivity(leadId, "updated", `Marked as lost - Reason: ${reason}`);
+      invalidateDashboardCounts();
       toast.success("Lead marked as lost");
     } catch (error: any) {
       toast.error(error.message || "Failed to mark lead as lost");
       await fetchLeads(true);
     }
-  }, [detailLead, logActivity, fetchLeads]);
+  }, [detailLead, logActivity, fetchLeads, invalidateDashboardCounts]);
 
   const assignLead = useMutation({
     mutationFn: async ({ id, assigned_to }: { id: string; assigned_to: string }) => {
       const finalAssignedTo = assigned_to === "unassigned" ? null : assigned_to;
+      if (finalAssignedTo && leadsRef.current.find(l => l.id === id)?.assigned_to !== finalAssignedTo) await checkLeadRecipient(finalAssignedTo);
       const assign_date = finalAssignedTo ? new Date().toISOString() : null;
 
-      const patch: Partial<DbLead> = {
+      const patch = {
         assigned_to: finalAssignedTo,
         assign_date,
         in_shared_pool: false,
         claimed_from_pool: false,
       };
-
-      setLeads(prev => prev.map(l => (l.id === id ? { ...l, ...patch } : l)));
-      if (detailLead && detailLead.id === id) {
-        setDetailLead(prev => (prev ? { ...prev, ...patch } : prev));
-      }
 
       const { error } = await supabase
         .from("leads")
@@ -1082,9 +1078,15 @@ export default function Leads() {
         
       if (error) throw error;
       
+      setLeads(prev => prev.map(l => (l.id === id ? { ...l, ...patch } : l)));
+      if (detailLead && detailLead.id === id) {
+        setDetailLead(prev => (prev ? { ...prev, ...patch } : prev));
+      }
+
       return { id, assigned_to: finalAssignedTo };
     },
     onSuccess: () => {
+      invalidateDashboardCounts();
       toast.success("Lead assigned successfully");
     },
     onError: (e: Error) => {
@@ -1093,20 +1095,12 @@ export default function Leads() {
     },
   });
 
-  const getProfileName = useCallback((userId: string | null) => {
-    if (!userId) return "Unassigned";
-    const p = (profiles as {
-      user_id: string;
-      display_name: string | null;
-      email?: string | null;
-    }[]).find((p) => p.user_id === userId);
-    if (!p) return "Unknown";
-    const displayName = p.display_name != null ? String(p.display_name).trim() : "";
-    if (displayName) return displayName;
-    const email = p.email != null ? String(p.email).trim() : "";
-    if (email) return email;
-    return "Unnamed User";
-  }, [profiles]);
+  const profileNames = useMemo(() => new Map<string, string>(
+    (profiles as { user_id: string; display_name?: string; email?: string }[])
+      .map(p => [p.user_id, p.display_name?.trim() || p.email?.trim() || "Unnamed User"]),
+  ), [profiles]);
+  const getProfileName = useCallback((id: string | null) =>
+    id ? profileNames.get(id) ?? "Unknown" : "Unassigned", [profileNames]);
 
   const handleUpdateStageFromDetail = useCallback(async (id: string, stage: string, subStage: string) => {
     const updateData: any = { 
@@ -1115,6 +1109,7 @@ export default function Leads() {
     };
     
     const existingLead = leads.find(l => l.id === id);
+    if (existingLead?.assigned_to && dueFollowup(existingLead, crmToday()) && ["converted","lost"].includes(stage)) { toast.error("Log the due follow-up call before closing the lead."); return; }
     
     if (stage === "converted") {
       updateData.status = "converted";
@@ -1124,6 +1119,7 @@ export default function Leads() {
       updateData.business_status = "no-go";
     } else if (existingLead) {
       updateData.status = existingLead.status || stage;
+      if (!isDeletedLead(existingLead)) updateData.business_status = "active";
     }
 
     setLeads(prev => prev.map(l => (l.id === id ? { ...l, ...updateData } : l)));
@@ -1141,12 +1137,13 @@ export default function Leads() {
       
       toast.success(`Stage updated to ${formatStageLabel(stage)}`);
       logActivity(id, "updated", `Stage: ${stage}${subStage ? `, Sub-Stage: ${subStage}` : ''}`);
+      invalidateDashboardCounts();
     } catch (error: any) {
       console.error("Stage update error:", error);
       toast.error(error.message || "Failed to update stage");
       await fetchLeads(true);
     }
-  }, [leads, detailLead, logActivity, fetchLeads]);
+  }, [leads, detailLead, logActivity, fetchLeads, invalidateDashboardCounts]);
 
   const openLeadDetail = useCallback((lead: DbLead) => {
     setDetailLead(lead);
@@ -1160,16 +1157,19 @@ export default function Leads() {
     }
     
     try {
-      const assign_date = user?.id ? new Date().toISOString() : null;
+      if (!user?.id) throw new Error("Sign in to add a lead.");
+      const assign_date = new Date().toISOString();
 
+      await checkLeadRecipient(user.id);
       const payload = {
+        user_id: user.id,
         name: form.name, 
         email: form.email, 
         phone: form.phone || null, 
         company: form.company || null,
         source: form.source, 
         value: Number(form.value) || 0, 
-        status: "new",
+        status: "new" as const,
         lead_type: form.lead_type, 
         address: form.address || null, 
         cx_comment: form.cx_comment || null,
@@ -1197,50 +1197,82 @@ export default function Leads() {
       
       setForm(emptyForm);
       setDialogOpen(false);
+      invalidateDashboardCounts();
       toast.success("Lead added & assigned to you");
     } catch (error: any) {
       console.error("Add lead error:", error);
       toast.error(error.message || "Failed to add lead");
       await fetchLeads(true);
     }
-  }, [form, fetchLeads, emptyForm, user?.id]);
+  }, [form, fetchLeads, emptyForm, user?.id, invalidateDashboardCounts]);
 
   const handleBulkDelete = useCallback(async () => {
     if (selectedIds.size === 0) return;
     const ids = Array.from(selectedIds);
-    
+    const permanent = section === "deleted";
+
     setBulkDeleteDialogOpen(false);
-    
     const previousLeads = leads;
-    
-    setLeads(prev => prev.filter(l => !ids.includes(l.id)));
+
+    if (permanent) {
+      setLeads(prev => prev.filter(l => !selectedIds.has(l.id)));
+    } else {
+      setLeads(prev => prev.map(l => (selectedIds.has(l.id) ? { ...l, business_status: "deleted" } : l)));
+    }
     setSelectedIds(new Set());
-    
+
     try {
-      const { error } = await supabase
-        .from("leads")
-        .delete()
-        .in("id", ids);
-      
+      const { error } = permanent
+        ? await supabase.from("leads").delete().in("id", ids)
+        : await supabase.from("leads").update({ business_status: "deleted" }).in("id", ids);
+
       if (error) throw error;
-      
-      toast.success(`${ids.length} lead${ids.length > 1 ? 's' : ''} deleted successfully`);
-      
-      ids.forEach(id => {
-        logActivity(id, "deleted", `Bulk deleted lead`);
-      });
+
+      invalidateDashboardCounts();
+      toast.success(
+        permanent
+          ? `${ids.length} lead${ids.length > 1 ? "s" : ""} permanently deleted`
+          : `${ids.length} lead${ids.length > 1 ? "s" : ""} moved to Deleted Leads`
+      );
     } catch (error: any) {
       setLeads(previousLeads);
       console.error("Bulk delete error:", error);
       toast.error(error.message || "Failed to delete leads");
       await fetchLeads(true);
     }
-  }, [selectedIds, leads, logActivity, fetchLeads]);
+  }, [selectedIds, leads, section, fetchLeads, setLeads, invalidateDashboardCounts]);
+
+  const handleBulkRestore = useCallback(async () => {
+    if (selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds);
+    const previousLeads = leads;
+    const targets = leads.filter(l => selectedIds.has(l.id));
+    const statusById = new Map(targets.map(l => [l.id, restoredBusinessStatus(l)]));
+
+    setLeads(prev => prev.map(l => (statusById.has(l.id) ? { ...l, business_status: statusById.get(l.id)! } : l)));
+    setSelectedIds(new Set());
+
+    try {
+      for (const statusValue of ["active", "done", "no-go"] as const) {
+        const groupIds = targets.filter(l => statusById.get(l.id) === statusValue).map(l => l.id);
+        if (!groupIds.length) continue;
+        const { error } = await supabase.from("leads").update({ business_status: statusValue }).in("id", groupIds);
+        if (error) throw error;
+      }
+      invalidateDashboardCounts();
+      toast.success(`${ids.length} lead${ids.length > 1 ? "s" : ""} restored`);
+    } catch (error: any) {
+      setLeads(previousLeads);
+      toast.error(error.message || "Failed to restore leads");
+      await fetchLeads(true);
+    }
+  }, [selectedIds, leads, fetchLeads, setLeads, invalidateDashboardCounts]);
 
   const handleBulkStageChange = useCallback(async (stage: string, subStage: string) => {
     if (selectedIds.size === 0 || !stage) return;
     const ids = Array.from(selectedIds);
     
+    if (["converted", "lost"].includes(stage) && leadsRef.current.some(l => selectedIds.has(l.id) && l.assigned_to && dueFollowup(l, crmToday()))) { toast.error("Selected leads include a pending follow-up. Log the call first."); return; }
     setBulkStageDialogOpen(false);
     
     const updateData: any = { 
@@ -1257,7 +1289,7 @@ export default function Leads() {
     }
     
     setLeads(prev => prev.map(l => {
-      if (ids.includes(l.id)) {
+      if (selectedIds.has(l.id)) {
         const updated = { ...l, ...updateData };
         if (stage === "converted") {
           updated.status = "converted";
@@ -1282,6 +1314,7 @@ export default function Leads() {
       if (error) throw error;
       
       toast.success(`${ids.length} lead${ids.length > 1 ? 's' : ''} stage updated to ${formatStageLabel(stage)}`);
+      invalidateDashboardCounts();
       
       ids.forEach(id => {
         logActivity(id, "updated", `Bulk stage changed to: ${stage}${subStage ? `, Sub-Stage: ${subStage}` : ''}`);
@@ -1291,7 +1324,7 @@ export default function Leads() {
       toast.error(error.message || "Failed to update stages");
       await fetchLeads(true);
     }
-  }, [selectedIds, logActivity, fetchLeads]);
+  }, [selectedIds, logActivity, fetchLeads, invalidateDashboardCounts]);
 
   const filterPresetOptions = useMemo(() => ({
     all: () => true,
@@ -1303,10 +1336,7 @@ export default function Leads() {
       const d = parseSafeDate(l.created_at);
       return (l.status === "new" || l.stage === "ringing") && !!d && d >= subDays(new Date(), 3);
     },
-    followup: (l: DbLead) => {
-      const d = parseSafeDate(l.next_call_date);
-      return !!d && d <= new Date();
-    }
+    followup: (l: DbLead) => dueFollowup(l, crmToday())
   }), []);
 
   const filtered = useMemo(() => {
@@ -1316,6 +1346,8 @@ export default function Leads() {
     const toTime = dateTo ? (parseSafeDate(dateTo + "T23:59:59")?.getTime() ?? parseSafeDate(dateTo)?.getTime() ?? null) : null;
     
     return leads.filter(l => {
+      if (!matchesLeadSection(l, section)) return false;
+
       const matchSearch =
         !searchLower ||
         l.name.toLowerCase().includes(searchLower) ||
@@ -1348,13 +1380,14 @@ export default function Leads() {
 
       return presetFn(l);
     });
-  }, [leads, search, filterStatus, filterStage, filterAssignment, 
+  }, [leads, section, search, filterStatus, filterStage, filterAssignment, 
       filterLeadType, filterBudget, filterTemperature, dateFrom, dateTo, 
       filterPreset, employeeFilter, user?.id, filterPresetOptions]);
 
   const dashboardLeads = useMemo(() => {
     let base: DbLead[];
-    switch (statsFilter) {
+    const effectiveStatsFilter = section === "directory" ? statsFilter : "all";
+    switch (effectiveStatsFilter) {
       case "today":
         base = filtered.filter(l => {
           const d = parseSafeDate(l.created_at);
@@ -1362,16 +1395,12 @@ export default function Leads() {
         });
         break;
       case "followup":
-        base = filtered.filter(l => {
-          const b = getFollowupBucket(l.next_call_date);
-          return (b === "overdue" || b === "today" || b === "upcoming") &&
-            l.stage !== "converted" && l.stage !== "lost";
-        });
+        base = filtered.filter(l => dueFollowup(l, crmToday()));
         break;
       case "hot":
       case "warm":
       case "cold":
-        base = filtered.filter(l => l.temperature === statsFilter);
+        base = filtered.filter(l => l.temperature === effectiveStatsFilter);
         break;
       case "converted":
         base = filtered.filter(l => l.stage === "converted");
@@ -1384,22 +1413,22 @@ export default function Leads() {
 
     // Employees: table shows only their assigned leads (pool is a separate section)
     // Only restrict if roles are completely loaded and user is confirmed NOT an admin
-    if (!rolesLoading && !canAssign && !isUserAdmin(user) && user?.id) {
+    if (!rolesLoading && !canAssign && user?.id) {
       base = base.filter(l => l.assigned_to === user.id);
     }
 
-    if (!showAllLeads && statsFilter === "all") {
+    if (section === "directory" && !showAllLeads && effectiveStatsFilter === "all") {
       return base.filter(l => {
         const d = parseSafeDate(l.created_at);
         const isTodayLead = d ? isToday(d) : false;
         const bucket = getFollowupBucket(l.next_call_date);
         const isActiveFollowup =
-          !!bucket && l.stage !== "converted" && l.stage !== "lost";
+          !!bucket && l.stage !== "converted" && l.stage !== "lost" && l.status !== "converted" && l.status !== "lost";
         return isTodayLead || isActiveFollowup;
       });
     }
     return base;
-  }, [filtered, statsFilter, showAllLeads, canAssign, rolesLoading, user?.id, user]);
+  }, [filtered, section, statsFilter, showAllLeads, canAssign, rolesLoading, user?.id]);
 
   const totalPages = Math.ceil(dashboardLeads.length / itemsPerPage);
   const currentItems = useMemo(() => {
@@ -1420,44 +1449,18 @@ export default function Leads() {
     });
   }, []);
 
-  const handleBulkAssign = useCallback(async () => {
-    if (selectedIds.size === 0 || !bulkAssignTo) return;
-    const assign_date = new Date().toISOString();
-    const ids = Array.from(selectedIds);
-
-    const patch = {
-      assigned_to: bulkAssignTo,
-      assign_date,
-      in_shared_pool: false,
-      claimed_from_pool: false,
-    };
-
-    setLeads(prev => prev.map(l => (ids.includes(l.id) ? { ...l, ...patch } : l)));
-
-    try {
-      const { error } = await supabase
-        .from("leads")
-        .update(patch)
-        .in("id", ids);
-      
-      if (error) throw error;
-      
-      toast.success(`${selectedIds.size} leads assigned successfully`);
-      setSelectedIds(new Set());
-      setBulkAssignTo("");
-    } catch (e: unknown) { 
-      toast.error(e instanceof Error ? e.message : "Assign failed"); 
-      await fetchLeads(true);
-    }
-  }, [selectedIds, bulkAssignTo, fetchLeads]);
+  const handleBulkAssign = () => {
+    if (selectedIds.size && bulkAssignTo) setAssignment({ recipient: bulkAssignTo, ids: Array.from(selectedIds) });
+  };
 
   const handleFileUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setImportSummary(null);
     const reader = new FileReader();
-    reader.onload = (evt) => {
+    reader.onload = async (evt) => {
       try {
+        const XLSX = await import("xlsx");
         const data = evt.target?.result;
         const workbook = XLSX.read(data, { type: "binary" });
         const sheet = workbook.Sheets[workbook.SheetNames[0]];
@@ -1489,7 +1492,7 @@ export default function Leads() {
   }, []);
 
   const handleBulkImport = useCallback(async () => {
-    if (uploadPreview.length === 0) return;
+    if (!user?.id || uploadPreview.length === 0) return;
     setUploading(true);
     let success = 0;
     let skipped = 0;
@@ -1514,6 +1517,7 @@ export default function Leads() {
           : rawEmail;
 
       toInsert.push({
+        user_id: user.id,
         name: leadName,
         email,
         phone: lead.phone || null,
@@ -1570,6 +1574,7 @@ export default function Leads() {
     if (fileRef.current) fileRef.current.value = "";
 
     await fetchLeads(true);
+    invalidateDashboardCounts();
 
     setImportSummary({ imported: success });
 
@@ -1579,12 +1584,13 @@ export default function Leads() {
       toast.success(`${success} leads imported`);
     }
     setUploadOpen(false);
-  }, [uploadPreview, fetchLeads]);
+  }, [user?.id, uploadPreview, fetchLeads, invalidateDashboardCounts]);
 
   const handleUpdate = useCallback(async () => {
     if (!editLead) return;
     const previous = leads.find(l => l.id === editLead.id);
     const updated = { ...editLead };
+    if (previous?.assigned_to && dueFollowup(previous, crmToday()) && (previous.next_call_date !== updated.next_call_date || !dueFollowup(updated, crmToday()))) { toast.error("Log the due follow-up call before changing its schedule or closing the lead."); return; }
 
     // Instant UI update and close modal (0ms delay)
     setLeads(prev => prev.map(l => (l.id === updated.id ? updated : l)));
@@ -1592,7 +1598,7 @@ export default function Leads() {
       setDetailLead(updated);
     }
     setEditLead(null);
-    toast.success("Lead updated");
+
     
     try {
       const { error } = await supabase
@@ -1604,7 +1610,7 @@ export default function Leads() {
           company: updated.company, 
           source: updated.source, 
           value: updated.value,
-          status: updated.status, 
+          ...(updated.status !== previous?.status && { status: updated.status as LeadStatus }), 
           business_status: updated.business_status,
           lead_type: updated.lead_type, 
           address: updated.address, 
@@ -1619,6 +1625,8 @@ export default function Leads() {
         .eq("id", updated.id);
       
       if (error) throw error;
+      invalidateDashboardCounts();
+      toast.success("Lead updated");
       logActivity(updated.id, "updated", `Updated lead details`);
     } catch (error: any) {
       if (previous) {
@@ -1627,34 +1635,71 @@ export default function Leads() {
       console.error("Update error:", error);
       toast.error(error.message || "Failed to update lead");
     }
-  }, [editLead, leads, detailLead, logActivity, setLeads]);
+  }, [editLead, leads, detailLead, logActivity, setLeads, invalidateDashboardCounts]);
 
   const handleDelete = useCallback(async (id: string) => {
-    if (!confirm("Delete this lead?")) return;
-    const previousLead = leads.find(l => l.id === id);
+    const target = leads.find(l => l.id === id);
+    if (!target) return;
+    const permanent = section === "deleted" || isDeletedLead(target);
+    const confirmed = await confirmAction({
+      title: permanent ? `Permanently delete "${target.name}"?` : `Move "${target.name}" to Deleted Leads?`,
+      description: permanent
+        ? "This cannot be undone. All lead details and history will be removed."
+        : "You can restore this lead anytime from the Deleted Leads tab.",
+      confirmLabel: permanent ? "Delete Permanently" : "Move to Deleted",
+      destructive: true,
+    });
+    if (!confirmed) return;
 
-    // Instant UI removal (0ms delay)
-    setLeads(prev => prev.filter(l => l.id !== id));
+    if (permanent) {
+      setLeads(prev => prev.filter(l => l.id !== id));
+    } else {
+      setLeads(prev => prev.map(l => (l.id === id ? { ...l, business_status: "deleted" } : l)));
+    }
     if (detailLead && detailLead.id === id) {
       setDetailLead(null);
     }
-    toast.success("Lead deleted");
+    toast.success(permanent ? "Lead permanently deleted" : "Lead moved to Deleted Leads");
+
+    try {
+      const { error } = permanent
+        ? await supabase.from("leads").delete().eq("id", id)
+        : await supabase.from("leads").update({ business_status: "deleted" }).eq("id", id);
+
+      if (error) throw error;
+      invalidateDashboardCounts();
+      if (!permanent) logActivity(id, "updated", "Moved lead to Deleted Leads");
+    } catch (error: any) {
+      setLeads(prev => (permanent ? [target, ...prev] : prev.map(l => (l.id === id ? target : l))));
+      toast.error(error.message || "Failed to delete lead");
+    }
+  }, [leads, detailLead, section, logActivity, setLeads, confirmAction, invalidateDashboardCounts]);
+
+  const handleRestoreLead = useCallback(async (id: string) => {
+    const target = leads.find(l => l.id === id);
+    if (!target) return;
+    const nextBusinessStatus = restoredBusinessStatus(target);
+
+    setLeads(prev => prev.map(l => (l.id === id ? { ...l, business_status: nextBusinessStatus } : l)));
+    if (detailLead && detailLead.id === id) {
+      setDetailLead(prev => (prev ? { ...prev, business_status: nextBusinessStatus } : prev));
+    }
+    toast.success("Lead restored");
 
     try {
       const { error } = await supabase
         .from("leads")
-        .delete()
+        .update({ business_status: nextBusinessStatus })
         .eq("id", id);
-      
+
       if (error) throw error;
+      invalidateDashboardCounts();
+      logActivity(id, "updated", "Restored lead from Deleted Leads");
     } catch (error: any) {
-      // Revert if database error
-      if (previousLead) {
-        setLeads(prev => [previousLead, ...prev]);
-      }
-      toast.error(error.message || "Failed to delete lead");
+      setLeads(prev => prev.map(l => (l.id === id ? target : l)));
+      toast.error(error.message || "Failed to restore lead");
     }
-  }, [leads, detailLead, setLeads]);
+  }, [leads, detailLead, logActivity, setLeads, invalidateDashboardCounts]);
 
   const buildExportRows = useCallback((rows: DbLead[]) => {
     return rows.map(l => ({
@@ -1672,8 +1717,9 @@ export default function Leads() {
     }));
   }, [getProfileName]);
 
-  const handleExport = useCallback(() => {
-    const exportData = buildExportRows(leads);
+  const handleExport = useCallback(async () => {
+    const XLSX = await import("xlsx");
+    const exportData = buildExportRows(leads.filter(l => !isDeletedLead(l)));
     const ws = XLSX.utils.json_to_sheet(exportData);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Leads");
@@ -1681,8 +1727,10 @@ export default function Leads() {
     toast.success("Leads exported!");
   }, [leads, buildExportRows]);
 
-  const handleExportByStage = useCallback((stage: string) => {
-    const source = stage === "all" ? leads : leads.filter(l => l.stage === stage);
+  const handleExportByStage = useCallback(async (stage: string, visibleRows?: DbLead[]) => {
+    const XLSX = await import("xlsx");
+    const activeRows = leads.filter(l => !isDeletedLead(l));
+    const source = visibleRows ?? (stage === "all" ? activeRows : activeRows.filter(l => l.stage === stage));
     if (source.length === 0) {
       toast.error(`No leads found for stage "${stage === "all" ? "All" : formatStageLabel(stage)}"`);
       return;
@@ -1697,7 +1745,7 @@ export default function Leads() {
   }, [leads, buildExportRows]);
 
   const clearFilters = useCallback(() => {
-    setSearchInput(""); setSearch(""); setFilterStatus("all"); setFilterStage("all");
+    setSearch(""); setSearchReset(key => key + 1); setFilterStatus("all"); setFilterStage("all");
     setFilterAssignment("all");
     setFilterLeadType("all"); setFilterBudget("all");
     setFilterTemperature("all");
@@ -1729,7 +1777,7 @@ export default function Leads() {
   }, [detailLead, logActivity, fetchLeads]);
 
   const stats = useMemo(() => {
-    const isEmp = !rolesLoading && !canAssign && !isUserAdmin(user) && !!user?.id;
+    const isEmp = !rolesLoading && !canAssign && !!user?.id;
     let totalLeads = 0;
     let totalValue = 0;
     let convertedCount = 0;
@@ -1743,6 +1791,7 @@ export default function Leads() {
     const todayDateStr = new Date().toDateString();
 
     for (const l of leads) {
+      if (isDeletedLead(l)) continue;
       if (isEmp && l.assigned_to !== user?.id) continue;
       totalLeads++;
       if (l.value) totalValue += l.value;
@@ -1757,7 +1806,7 @@ export default function Leads() {
         todayCount++;
       }
 
-      if (l.next_call_date && l.stage !== "converted" && l.stage !== "lost") {
+      if (l.next_call_date && l.stage !== "converted" && l.stage !== "lost" && l.status !== "converted" && l.status !== "lost") {
         const b = getFollowupBucket(l.next_call_date);
         if (b === "overdue" || b === "today") followupCount++;
       }
@@ -1770,12 +1819,15 @@ export default function Leads() {
   const employeeLeadStats = useMemo(() => {
     const assignedCounts = new Map<string, number>();
     const convertedCounts = new Map<string, number>();
+    const pendingCounts = new Map<string, number>();
     let assignedTotal = 0;
     let unassignedTotal = 0;
 
     for (const l of leads) {
+      if (isDeletedLead(l)) continue;
       if (l.assigned_to) {
         assignedTotal++;
+        if (dueFollowup(l, crmToday())) pendingCounts.set(l.assigned_to, (pendingCounts.get(l.assigned_to) ?? 0) + 1);
         assignedCounts.set(l.assigned_to, (assignedCounts.get(l.assigned_to) || 0) + 1);
         if (l.stage === "converted") {
           convertedCounts.set(l.assigned_to, (convertedCounts.get(l.assigned_to) || 0) + 1);
@@ -1785,18 +1837,38 @@ export default function Leads() {
       }
     }
 
-    return { assignedCounts, convertedCounts, assignedTotal, unassignedTotal };
+    return { assignedCounts, convertedCounts, pendingCounts, assignedTotal, unassignedTotal };
   }, [leads]);
 
   // Pre-computed stage counts
   const stageCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const l of leads) {
+      if (isDeletedLead(l)) continue;
       const stage = l.stage || "";
       counts.set(stage, (counts.get(stage) || 0) + 1);
     }
     return counts;
   }, [leads]);
+
+  const tabCounts = useMemo(() => {
+    const isEmp = !rolesLoading && !canAssign && !!user?.id;
+    let meetingsBooked = 0;
+    let converted = 0;
+    let lost = 0;
+    let deleted = 0;
+    for (const l of leads) {
+      if (isEmp && l.assigned_to !== user?.id) continue;
+      if (isDeletedLead(l)) {
+        deleted++;
+        continue;
+      }
+      if (isMeetingBookedLead(l)) meetingsBooked++;
+      if (isConvertedLead(l)) converted++;
+      if (isLostLead(l)) lost++;
+    }
+    return { meetingsBooked, converted, lost, deleted };
+  }, [leads, canAssign, rolesLoading, user?.id]);
 
   // Pre-sorted employee list with counts
   const sortedEmployees = useMemo(() => {
@@ -1809,16 +1881,49 @@ export default function Leads() {
       .sort((a, b) => b.count - a.count);
   }, [profiles, employeeLeadStats]);
 
-  if (isLoading && leads.length === 0) return (
-    <div className="flex items-center justify-center h-64">
-      <Loader2 className="h-8 w-8 animate-spin text-primary" />
-    </div>
-  );
-
+  const focusEmployee = (id: string | null) => {
+    setEmployeeFilter(id);
+    setSelectedIds(new Set());
+    setSection("directory");
+  };
+  const switchSection = (next: LeadSection) => {
+    setSection(next);
+    setSelectedIds(new Set());
+    if (next !== "directory") setStatsFilter("all");
+  };
+  const isLeadTableSection =
+    section === "directory" ||
+    section === "meetings_booked" ||
+    section === "converted" ||
+    section === "lost" ||
+    section === "deleted";
+  const sectionTitles: Record<Exclude<LeadSection, "followups" | "overview">, string> = {
+    directory: "Total Leads",
+    meetings_booked: "Meetings Booked",
+    converted: "Converted Leads",
+    lost: "Lost Leads",
+    deleted: "Deleted Leads",
+  };
+  const sectionEmptyMessages: Record<Exclude<LeadSection, "followups" | "overview">, string> = {
+    directory: showAllLeads ? "Try adjusting your filters." : "No leads created today or due for follow-up. Click \"Show All Leads\" to see everything.",
+    meetings_booked: "No leads with Meeting Booked stage yet.",
+    converted: "No converted leads yet.",
+    lost: "No lost leads found.",
+    deleted: "No deleted leads.",
+  };
+  const filterCount = [filterAssignment, filterTemperature, filterLeadType, filterBudget, filterStage, filterPreset].filter(value => value !== "all").length + Number(!!dateFrom) + Number(!!dateTo) + Number(!!employeeFilter);
   const typedProfiles = profiles as { user_id: string; display_name: string | null }[];
 
   return (
-    <div className="space-y-5 p-4 md:p-6">
+    <div className="space-y-5">
+      {canAssign && <LeadAssignmentReview request={assignment} profiles={typedProfiles} showCounts={section === "overview"}
+        onClose={() => setAssignment(null)} onSaved={assigned => {
+          if (assigned) {
+            setSelectedIds(new Set());
+            setBulkAssignTo("");
+            void fetchLeads(true);
+          }
+        }} />}
       <LostLeadDialog
         lead={lostLeadDialog}
         open={!!lostLeadDialog}
@@ -1831,6 +1936,7 @@ export default function Leads() {
         onClose={() => setBulkDeleteDialogOpen(false)}
         onConfirm={handleBulkDelete}
         count={selectedIds.size}
+        permanent={section === "deleted"}
       />
 
       <BulkStageChangeDialog
@@ -1845,7 +1951,7 @@ export default function Leads() {
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Leads</h1>
-          <p className="text-muted-foreground text-sm">Manage and track all your leads in one place.</p>
+          <p className="text-muted-foreground text-sm">Track conversations, assignments and follow-ups.</p>
         </div>
         <div className="flex flex-wrap gap-2 w-full sm:w-auto">
           <div className="flex items-center gap-1.5">
@@ -1856,7 +1962,7 @@ export default function Leads() {
                 {LEAD_STAGES.map(s => <SelectItem key={s.value} value={s.value}>{s.icon} {s.label}</SelectItem>)}
               </SelectContent>
             </Select>
-            <Button variant="outline" size="sm" onClick={() => handleExportByStage(exportStage)}>
+            <Button variant="outline" size="sm" disabled={syncState !== "ready"} onClick={() => handleExportByStage(exportStage)}>
               <Download className="mr-2 h-4 w-4" />
               Export {exportStage === "all" ? "All" : formatStageLabel(exportStage)}
             </Button>
@@ -1904,7 +2010,7 @@ export default function Leads() {
                     <div className="max-h-60 overflow-auto rounded border">
                       <Table>
                         <TableHeader>
-                          <TableRow><TableHead>Name</TableHead><TableHead>Email</TableHead><TableHead>Phone</TableHead><TableHead>Company</TableHead><TableHead>Temperature</TableHead></TableRow>
+                          <TableRow><TableHead>Name</TableHead><TableHead>Email</TableHead><TableHead>Phone</TableHead>{detailed && <TableHead>Company</TableHead>}<TableHead>Temperature</TableHead></TableRow>
                         </TableHeader>
                         <TableBody>
                           {uploadPreview.slice(0, 10).map((r, i) => (
@@ -1946,7 +2052,7 @@ export default function Leads() {
 
           <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
             <DialogTrigger asChild>
-              <Button size="sm" className="flex-1 sm:flex-none"><Plus className="mr-2 h-4 w-4" />+ Add Lead</Button>
+              <Button size="sm" className="flex-1 sm:flex-none"><Plus className="mr-2 h-4 w-4" />Add Lead</Button>
             </DialogTrigger>
             <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
               <DialogHeader><DialogTitle>Add New Lead</DialogTitle></DialogHeader>
@@ -2038,143 +2144,46 @@ export default function Leads() {
       </div>
 
       {/* ── Stats Cards ── */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3">
-        <button
-          type="button"
-          onClick={() => setStatsFilter("all")}
-          className={`text-left col-span-2 sm:col-span-1 lg:col-span-1 rounded-xl border-2 transition-all ${statsFilter === "all" ? "border-primary ring-2 ring-primary/20" : "border-primary/20 hover:border-primary/40"}`}
-        >
-          <div className="p-4">
-            <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-xl bg-blue-50 flex items-center justify-center flex-shrink-0">
-                <Users style={{ color: "#3b82f6", width: 24, height: 24 }} />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <p className="text-2xl font-bold leading-none">
-                    {stats.totalLeads}
-                  </p>
-                  <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" title="Realtime Live" />
-                </div>
-                <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1">
-                  <Radio className="h-3 w-3" /> Total Leads (Live)
-                </p>
-              </div>
-            </div>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setStatsFilter(statsFilter === "today" ? "all" : "today")}
-          className={`text-left rounded-xl border-2 transition-all ${statsFilter === "today" ? "border-emerald-500 ring-2 ring-emerald-200 bg-emerald-50/50" : "border-emerald-200 hover:border-emerald-400"}`}
-        >
-          <div className="p-4">
-            <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-xl bg-emerald-50 flex items-center justify-center flex-shrink-0">
-                <Calendar style={{ color: "#10b981", width: 24, height: 24 }} />
-              </div>
-              <div>
-                <p className="text-2xl font-bold leading-none" style={{ color: "#10b981" }}>{stats.todayCount}</p>
-                <p className="text-xs text-muted-foreground mt-1">Today's Leads</p>
-              </div>
-            </div>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setStatsFilter(statsFilter === "followup" ? "all" : "followup")}
-          className={`text-left rounded-xl border-2 transition-all ${statsFilter === "followup" ? "border-orange-500 ring-2 ring-orange-200 bg-orange-50/50" : "border-orange-200 hover:border-orange-400"}`}
-        >
-          <div className="p-4">
-            <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-xl bg-orange-50 flex items-center justify-center flex-shrink-0">
-                <PhoneCall style={{ color: "#f97316", width: 24, height: 24 }} />
-              </div>
-              <div>
-                <p className="text-2xl font-bold leading-none" style={{ color: "#f97316" }}>{stats.followupCount}</p>
-                <p className="text-xs text-muted-foreground mt-1">Follow-ups Due</p>
-              </div>
-            </div>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setStatsFilter(statsFilter === "hot" ? "all" : "hot")}
-          className={`text-left rounded-xl border-2 transition-all ${statsFilter === "hot" ? "border-red-500 ring-2 ring-red-200 bg-red-50/50" : "border-transparent hover:border-red-300"}`}
-        >
-          <div className="p-4">
-            <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-xl bg-red-50 flex items-center justify-center flex-shrink-0">
-                <Flame style={{ color: "#ef4444", width: 24, height: 24 }} />
-              </div>
-              <div>
-                <p className="text-2xl font-bold leading-none" style={{ color: "#ef4444" }}>{stats.hotCount}</p>
-                <p className="text-xs text-muted-foreground mt-1">Hot Leads</p>
-              </div>
-            </div>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setStatsFilter(statsFilter === "warm" ? "all" : "warm")}
-          className={`text-left rounded-xl border-2 transition-all ${statsFilter === "warm" ? "border-orange-500 ring-2 ring-orange-200 bg-orange-50/50" : "border-transparent hover:border-orange-300"}`}
-        >
-          <div className="p-4">
-            <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-xl bg-orange-50 flex items-center justify-center flex-shrink-0">
-                <Sun style={{ color: "#f97316", width: 24, height: 24 }} />
-              </div>
-              <div>
-                <p className="text-2xl font-bold leading-none" style={{ color: "#f97316" }}>{stats.warmCount}</p>
-                <p className="text-xs text-muted-foreground mt-1">Warm Leads</p>
-              </div>
-            </div>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setStatsFilter(statsFilter === "cold" ? "all" : "cold")}
-          className={`text-left rounded-xl border-2 transition-all ${statsFilter === "cold" ? "border-blue-500 ring-2 ring-blue-200 bg-blue-50/50" : "border-transparent hover:border-blue-300"}`}
-        >
-          <div className="p-4">
-            <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-xl bg-blue-50 flex items-center justify-center flex-shrink-0">
-                <Snowflake style={{ color: "#3b82f6", width: 24, height: 24 }} />
-              </div>
-              <div>
-                <p className="text-2xl font-bold leading-none" style={{ color: "#3b82f6" }}>{stats.coldCount}</p>
-                <p className="text-xs text-muted-foreground mt-1">Cold Leads</p>
-              </div>
-            </div>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setStatsFilter(statsFilter === "converted" ? "all" : "converted")}
-          className={`text-left col-span-2 sm:col-span-1 rounded-xl border-2 transition-all ${statsFilter === "converted" ? "border-emerald-500 ring-2 ring-emerald-200 bg-emerald-50/50" : "border-transparent hover:border-emerald-300"}`}
-        >
-          <div className="p-4">
-            <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-xl bg-emerald-50 flex items-center justify-center flex-shrink-0">
-                <TrendingUp style={{ color: "#10b981", width: 24, height: 24 }} />
-              </div>
-              <div>
-                <p className="text-2xl font-bold leading-none">{stats.convertedCount}</p>
-                <p className="text-xs text-muted-foreground mt-1">Converted</p>
-                <p className="text-[11px] text-muted-foreground/70">
-                  {stats.totalLeads > 0 ? ((stats.convertedCount / stats.totalLeads) * 100).toFixed(1) : 0}% rate
-                </p>
-              </div>
-            </div>
-          </div>
-        </button>
+      {syncState !== "ready" && <div role="status" className="text-sm text-muted-foreground">{syncState === "loading" ? "Updating lead totals..." : <>Could not refresh the full list. <button className="text-primary underline" onClick={() => fetchLeads(true)}>Retry</button></>}</div>}
+      <div className="lead-metrics">
+        {([
+          ["all", "Total leads", stats.totalLeads, Users],
+          ["today", "New today", stats.todayCount, Calendar],
+          ["followup", "Follow-ups due", stats.followupCount, PhoneCall],
+          ["hot", "Hot leads", stats.hotCount, Flame],
+          ["warm", "Warm leads", stats.warmCount, Sun],
+          ["cold", "Cold leads", stats.coldCount, Snowflake],
+          ["converted", "Converted", stats.convertedCount, CheckCircle2],
+        ] as const).map(([key, label, value, Icon]) => (
+          <button key={key} aria-pressed={statsFilter === key} onClick={() => {
+            setStatsFilter(statsFilter === key ? "all" : key); setSection("directory");
+          }} className="lead-metric">
+            <Icon size={16} aria-hidden="true" /><span>{label}</span><strong>{value.toLocaleString()}</strong>
+          </button>
+        ))}
       </div>
+
+      <nav className="lead-sections" aria-label="Lead views">
+        {([
+          ["directory", "Lead list", Users, null],
+          ["followups", "Follow-ups", PhoneCall, null],
+          ["meetings_booked", "Meetings Booked", Calendar, tabCounts.meetingsBooked],
+          ["converted", "Converted", CheckCircle2, tabCounts.converted],
+          ["lost", "Lost Leads", XCircle, tabCounts.lost],
+          ["deleted", "Deleted Leads", Trash2, tabCounts.deleted],
+          ["overview", "Pipeline", Layers, null],
+        ] as const).map(([key, label, Icon, badgeCount]) => (
+          <button key={key} aria-pressed={section === key} onClick={() => switchSection(key)}>
+            <Icon size={15} />
+            <span>{label}</span>
+            {badgeCount !== null && (
+              <Badge variant={section === key ? "default" : "secondary"} className="h-5 px-1.5 text-[11px] tabular-nums">
+                {badgeCount}
+              </Badge>
+            )}
+          </button>
+        ))}
+      </nav>
 
       {statsFilter !== "all" && (
         <div className="flex items-center gap-2 -mt-2">
@@ -2188,6 +2197,7 @@ export default function Leads() {
       )}
 
 
+      {section === "overview" && <>
       {canAssign && typedProfiles.length > 0 && (
         <Card className="mb-4 border-primary/20 bg-gradient-to-r from-primary/5 to-transparent">
           <CardHeader className="pb-2">
@@ -2225,7 +2235,7 @@ export default function Leads() {
                           variant={isActive ? "default" : "outline"}
                           size="sm"
                           className={`text-xs h-7 ${isActive ? "bg-primary" : ""}`}
-                          onClick={() => setEmployeeFilter(isActive ? null : emp.user_id)}
+                          onClick={() => focusEmployee(isActive ? null : emp.user_id)}
                         >
                           <span className="truncate max-w-[60px]">{emp.display_name || "Unknown"}</span>
                           <Badge variant={isActive ? "secondary" : "outline"} className="ml-1 text-[9px] h-4 px-1">
@@ -2241,7 +2251,7 @@ export default function Leads() {
                     variant={employeeFilter === "unassigned" ? "default" : "outline"}
                     size="sm"
                     className={`text-xs h-7 ${employeeFilter === "unassigned" ? "bg-primary" : ""}`}
-                    onClick={() => setEmployeeFilter(employeeFilter === "unassigned" ? null : "unassigned")}
+                    onClick={() => focusEmployee(employeeFilter === "unassigned" ? null : "unassigned")}
                   >
                     Unassigned
                     <Badge variant={employeeFilter === "unassigned" ? "secondary" : "outline"} className="ml-1 text-[9px] h-4 px-1">
@@ -2252,7 +2262,7 @@ export default function Leads() {
                 
                 <Select 
                   value={employeeFilter || "all"} 
-                  onValueChange={(v) => setEmployeeFilter(v === "all" ? null : v)}
+                  onValueChange={(v) => focusEmployee(v === "all" ? null : v)}
                 >
                   <SelectTrigger className="w-44 h-7 text-xs">
                     <SelectValue placeholder="All Employees" />
@@ -2322,7 +2332,7 @@ export default function Leads() {
               return (
                 <button
                   key={s.value}
-                  onClick={() => setFilterStage(active ? "all" : s.value)}
+                  onClick={() => { setFilterStage(active ? "all" : s.value); setSection("directory"); }}
                   className="flex items-center gap-2 px-3 py-1.5 rounded-lg border-2 transition-all text-sm"
                   style={{
                     borderColor: active ? s.color : "#e2e8f0",
@@ -2341,20 +2351,20 @@ export default function Leads() {
         </CardContent>
       </Card>
 
-      <FollowUpSection leads={canAssign ? leads : leads.filter(l => l.assigned_to === user?.id)} onOpenLead={openLeadDetail} />
+      </>}
+      {section === "followups" && <FollowUpSection leads={leads.filter(l => !isDeletedLead(l) && (canAssign || l.assigned_to === user?.id))} onOpenLead={openLeadDetail} />}
 
-      <Card className="shadow-md">
+      {isLeadTableSection && <Card>
         <CardHeader className="pb-3">
           <div className="flex flex-wrap gap-2">
             <div className="relative flex-1 min-w-[160px]">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="Search leads..."
-                value={searchInput}
-                onChange={e => setSearchInput(e.target.value)}
-                className="pl-9"
-              />
+              <LeadSearch key={searchReset} initialValue={search} onSearch={setSearch} />
             </div>
+            <Button variant="outline" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(v => !v)}>Filters{filterCount > 0 && <Badge variant="secondary">{filterCount}</Badge>}</Button>
+            <Button variant="outline" aria-pressed={detailed} onClick={() => setDetailed(v => !v)}>{detailed ? "Compact view" : "All columns"}</Button>
+          </div>
+          {filtersOpen && <div className="flex flex-wrap gap-2 rounded-lg border bg-muted/40 p-3">
             <Select value={filterAssignment} onValueChange={setFilterAssignment}>
               <SelectTrigger className="w-36"><SelectValue placeholder="Assigned To" /></SelectTrigger>
               <SelectContent>
@@ -2404,40 +2414,120 @@ export default function Leads() {
                 <SelectItem value="followup">Follow-up Due</SelectItem>
               </SelectContent>
             </Select>
-          </div>
+          </div>}
 
           {selectedIds.size > 0 && (
             <div className="flex flex-wrap items-center gap-3 mt-3 p-3 rounded-lg border bg-primary/5">
               <Badge variant="default"><CheckSquare className="h-3 w-3 mr-1" />{selectedIds.size} selected</Badge>
-              <Select value={bulkAssignTo} onValueChange={setBulkAssignTo}>
-                <SelectTrigger className="w-44 h-9"><SelectValue placeholder="Assign to..." /></SelectTrigger>
-                <SelectContent>
-                  {typedProfiles.map(p => (
-                    <SelectItem key={p.user_id} value={p.user_id}>{p.display_name || "Unknown"}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Button size="sm" onClick={handleBulkAssign}>
-                <UserCheck className="mr-1 h-4 w-4" />Bulk Assign
-              </Button>
-              <Button 
-                size="sm" 
-                variant="default"
-                className="bg-blue-600 hover:bg-blue-700"
-                onClick={() => setBulkStageDialogOpen(true)}
-                disabled={selectedIds.size === 0}
-              >
-                <Layers className="mr-1 h-4 w-4" />Bulk Stage
-              </Button>
-              <Button 
-                size="sm" 
-                variant="destructive" 
-                onClick={() => setBulkDeleteDialogOpen(true)}
-                disabled={selectedIds.size === 0}
-              >
-                <Trash2 className="mr-1 h-4 w-4" />Bulk Delete
-              </Button>
+              {section === "deleted" ? (
+                <>
+                  <Button size="sm" variant="outline" onClick={handleBulkRestore}>
+                    <RotateCcw className="mr-1 h-4 w-4" />Restore Selected
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => setBulkDeleteDialogOpen(true)}
+                  >
+                    <Trash2 className="mr-1 h-4 w-4" />Delete Permanently
+                  </Button>
+                </>
+              ) : (
+                <>
+                  {canAssign && <><Select value={bulkAssignTo} onValueChange={setBulkAssignTo}>
+                    <SelectTrigger className="w-44 h-9"><SelectValue placeholder="Assign to..." /></SelectTrigger>
+                    <SelectContent>
+                      {typedProfiles.map(p => (
+                        <SelectItem key={p.user_id} value={p.user_id}>{p.display_name || "Unknown"} {employeeLeadStats.pendingCounts.has(p.user_id) && ` ? ${employeeLeadStats.pendingCounts.get(p.user_id)} due`}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button size="sm" onClick={handleBulkAssign}>
+                    <UserCheck className="mr-1 h-4 w-4" />Bulk Assign
+                  </Button></>}
+                  <Button 
+                    size="sm" 
+                    variant="default"
+                    className="bg-blue-600 hover:bg-blue-700"
+                    onClick={() => setBulkStageDialogOpen(true)}
+                    disabled={selectedIds.size === 0}
+                  >
+                    <Layers className="mr-1 h-4 w-4" />Bulk Stage
+                  </Button>
+                  <Button 
+                    size="sm" 
+                    variant="destructive" 
+                    onClick={() => setBulkDeleteDialogOpen(true)}
+                    disabled={selectedIds.size === 0}
+                  >
+                    <Trash2 className="mr-1 h-4 w-4" />Delete Selected
+                  </Button>
+                </>
+              )}
               <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>Clear</Button>
+            </div>
+          )}
+
+          {(filterCount > 0 || !!search.trim()) && (
+            <div className="flex flex-wrap items-center gap-1.5 mt-2 text-xs">
+              <span className="text-muted-foreground mr-1">Active filters:</span>
+              {search.trim() && (
+                <Badge variant="secondary" className="gap-1">
+                  Search: {search.trim()}
+                  <button type="button" aria-label="Clear search" onClick={() => { setSearch(""); setSearchReset(k => k + 1); }}><X className="h-3 w-3" /></button>
+                </Badge>
+              )}
+              {filterStage !== "all" && (
+                <Badge variant="secondary" className="gap-1">
+                  Stage: {formatStageLabel(filterStage)}
+                  <button type="button" aria-label="Clear stage filter" onClick={() => setFilterStage("all")}><X className="h-3 w-3" /></button>
+                </Badge>
+              )}
+              {filterTemperature !== "all" && (
+                <Badge variant="secondary" className="gap-1">
+                  Temp: {filterTemperature}
+                  <button type="button" aria-label="Clear temperature filter" onClick={() => setFilterTemperature("all")}><X className="h-3 w-3" /></button>
+                </Badge>
+              )}
+              {filterAssignment !== "all" && (
+                <Badge variant="secondary" className="gap-1">
+                  Assignment: {filterAssignment}
+                  <button type="button" aria-label="Clear assignment filter" onClick={() => setFilterAssignment("all")}><X className="h-3 w-3" /></button>
+                </Badge>
+              )}
+              {employeeFilter && (
+                <Badge variant="secondary" className="gap-1">
+                  Employee: {employeeFilter === "unassigned" ? "Unassigned" : getProfileName(employeeFilter)}
+                  <button type="button" aria-label="Clear employee filter" onClick={() => setEmployeeFilter(null)}><X className="h-3 w-3" /></button>
+                </Badge>
+              )}
+              {filterLeadType !== "all" && (
+                <Badge variant="secondary" className="gap-1">
+                  Type: {filterLeadType}
+                  <button type="button" aria-label="Clear lead type filter" onClick={() => setFilterLeadType("all")}><X className="h-3 w-3" /></button>
+                </Badge>
+              )}
+              {filterBudget !== "all" && (
+                <Badge variant="secondary" className="gap-1">
+                  Budget: {filterBudget}
+                  <button type="button" aria-label="Clear budget filter" onClick={() => setFilterBudget("all")}><X className="h-3 w-3" /></button>
+                </Badge>
+              )}
+              {filterPreset !== "all" && (
+                <Badge variant="secondary" className="gap-1">
+                  Quick: {filterPreset}
+                  <button type="button" aria-label="Clear quick filter" onClick={() => setFilterPreset("all")}><X className="h-3 w-3" /></button>
+                </Badge>
+              )}
+              {(dateFrom || dateTo) && (
+                <Badge variant="secondary" className="gap-1">
+                  Dates: {dateFrom || "..."} to {dateTo || "..."}
+                  <button type="button" aria-label="Clear date range" onClick={() => { setDateFrom(""); setDateTo(""); }}><X className="h-3 w-3" /></button>
+                </Badge>
+              )}
+              <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={clearFilters}>
+                Clear all
+              </Button>
             </div>
           )}
         </CardHeader>
@@ -2446,25 +2536,31 @@ export default function Leads() {
           <div className="flex flex-wrap justify-between items-center mb-3 gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-sm font-semibold text-foreground">
-                {showAllLeads ? (
+                {section !== "directory" ? (
+                  <>{sectionTitles[section as Exclude<LeadSection, "followups" | "overview">]}: <span className="text-primary">{dashboardLeads.length}</span></>
+                ) : showAllLeads ? (
                   <>Total Leads: <span className="text-primary">{dashboardLeads.length}</span></>
                 ) : (
                   <>Showing <span style={{ color: "#f97316" }}>Today's + Follow-up</span> leads: <span className="text-primary">{dashboardLeads.length}</span></>
                 )}
-                {dashboardLeads.length !== leads.length && showAllLeads && <span className="text-muted-foreground font-normal"> (filtered from {leads.length})</span>}
+                {section === "directory" && dashboardLeads.length !== leads.filter(l => !isDeletedLead(l)).length && showAllLeads && (
+                  <span className="text-muted-foreground font-normal"> (filtered from {leads.filter(l => !isDeletedLead(l)).length})</span>
+                )}
               </p>
-              <Button
-                variant={showAllLeads ? "outline" : "default"}
-                size="sm"
-                onClick={() => setShowAllLeads(s => !s)}
-                className={!showAllLeads ? "bg-orange-500 hover:bg-orange-600" : ""}
-              >
-                <Layers className="mr-2 h-3.5 w-3.5" />
-                {showAllLeads ? "Show Today + Follow-ups Only" : "Show All Leads"}
-              </Button>
+              {section === "directory" && (
+                <Button
+                  variant={showAllLeads ? "outline" : "default"}
+                  size="sm"
+                  onClick={() => setShowAllLeads(s => !s)}
+                  className={!showAllLeads ? "bg-orange-500 hover:bg-orange-600" : ""}
+                >
+                  <Layers className="mr-2 h-3.5 w-3.5" />
+                  {showAllLeads ? "Show Today + Follow-ups Only" : "Show All Leads"}
+                </Button>
+              )}
             </div>
             <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" onClick={() => handleExportByStage(filterStage)}>
+              <Button variant="outline" size="sm" disabled={syncState !== "ready"} onClick={() => handleExportByStage(filterStage, dashboardLeads)}>
                 <Download className="mr-2 h-3 w-3" />
                 Export {filterStage === "all" ? "Current View" : formatStageLabel(filterStage)}
               </Button>
@@ -2473,39 +2569,44 @@ export default function Leads() {
 
           {dashboardLeads.length === 0 ? (
             <div className="text-center py-12">
-              <p className="text-sm text-muted-foreground">No leads found.</p>
+              <p className="text-sm text-muted-foreground">{isLoading ? "Loading leads…" : syncState === "error" ? "Lead data is unavailable." : "No leads found."}</p>
               <p className="text-xs text-muted-foreground mt-1">
-                {showAllLeads ? "Try adjusting your filters." : "No leads created today or due for follow-up. Click \"Show All Leads\" to see everything."}
+                {syncState === "ready" && sectionEmptyMessages[section as Exclude<LeadSection, "followups" | "overview">]}
               </p>
             </div>
           ) : (
             <>
-              <div className="overflow-x-auto">
+              <div className={detailed ? "lead-table expanded" : "lead-table compact"}>
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-10"><Checkbox checked={dashboardLeads.length > 0 && dashboardLeads.every(l => selectedIds.has(l.id))} onCheckedChange={() => { const all = dashboardLeads.every(l => selectedIds.has(l.id)); setSelectedIds(prev => { const next = new Set(prev); dashboardLeads.forEach(l => all ? next.delete(l.id) : next.add(l.id)); return next; }); }} /></TableHead>
-                      <TableHead>Lead Name</TableHead><TableHead>Company</TableHead><TableHead>Phone</TableHead>
-                      <TableHead className="hidden lg:table-cell">Email</TableHead><TableHead>Stage / Sub Stage</TableHead>
+                      <TableHead className="w-10"><Checkbox disabled={syncState !== "ready"} aria-label="Select all matching leads" checked={dashboardLeads.length > 0 && dashboardLeads.every(l => selectedIds.has(l.id))} onCheckedChange={() => { const all = dashboardLeads.every(l => selectedIds.has(l.id)); setSelectedIds(prev => { const next = new Set(prev); dashboardLeads.forEach(l => all ? next.delete(l.id) : next.add(l.id)); return next; }); }} /></TableHead>
+                      <TableHead>Lead Name</TableHead>{detailed && <TableHead>Company</TableHead>}<TableHead>Phone</TableHead>
+                      {detailed && <TableHead className="hidden lg:table-cell">Email</TableHead>}<TableHead>Stage / Sub Stage</TableHead>
                       <TableHead>Temperature</TableHead><TableHead>Follow-up</TableHead><TableHead>Assigned To</TableHead>
-                      <TableHead className="hidden lg:table-cell">Lead Type</TableHead>
+                      {detailed && <><TableHead className="hidden lg:table-cell">Lead Type</TableHead>
                       <TableHead className="hidden lg:table-cell">Budget</TableHead><TableHead>Lead Score</TableHead>
-                      <TableHead>Created At</TableHead><TableHead className="hidden xl:table-cell">Assign Date</TableHead><TableHead>Actions</TableHead>
+                      <TableHead>Created At</TableHead><TableHead className="hidden xl:table-cell">Assign Date</TableHead></>}<TableHead>Actions</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {currentItems.map(lead => {
-                      const score = getLeadScore(lead);
+                      const score = detailed ? getLeadScore(lead) : 0;
                       const assignee = getProfileName(lead.assigned_to);
                       const assigneeColor = lead.assigned_to ? avatarColor(assignee) : "#94a3b8";
                       return (
                         <TableRow key={lead.id}>
-                          <TableCell><Checkbox checked={selectedIds.has(lead.id)} onCheckedChange={() => toggleSelect(lead.id)} /></TableCell>
-                          <TableCell><div className="flex items-center gap-2"><p className="font-semibold text-sm">{lead.name}</p><Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => openLeadDetail(lead)} title="View Details"><Eye className="h-3 w-3" /></Button></div></TableCell>
-                          <TableCell className="text-sm text-foreground">{lead.company || "-"}</TableCell>
-                          <TableCell>{lead.phone ? <a href={`tel:${lead.phone}`} className="text-sm text-primary hover:underline">{lead.phone}</a> : <span className="text-sm text-muted-foreground">-</span>}</TableCell>
-                          <TableCell className="hidden lg:table-cell">{lead.email ? <a href={`mailto:${lead.email}`} className="text-xs text-muted-foreground hover:underline">{lead.email}</a> : <span className="text-xs text-muted-foreground">-</span>}</TableCell>
-                          <TableCell><StagePill stage={lead.stage} subStage={lead.sub_stage} /></TableCell>
+                          <TableCell><Checkbox aria-label={`Select ${lead.name}`} checked={selectedIds.has(lead.id)} onCheckedChange={() => toggleSelect(lead.id)} /></TableCell>
+                          <TableCell><button className="lead-contact" onClick={() => openLeadDetail(lead)}><span className="lead-initials" aria-hidden="true">{getInitials(lead.name)}</span><span><strong>{lead.name}</strong>{lead.company && <small>{lead.company}</small>}</span></button></TableCell>
+                          {detailed && <TableCell className="text-sm text-foreground">{lead.company || "-"}</TableCell>}
+                          <TableCell>{lead.phone ? <a href={`tel:${lead.phone}`} onClick={() => logActivity(lead.id, "called", lead.phone || undefined)} className="text-sm text-primary hover:underline">{lead.phone}</a> : <span className="text-sm text-muted-foreground">-</span>}</TableCell>
+                          {detailed && <TableCell className="hidden lg:table-cell">{lead.email ? <a href={`mailto:${lead.email}`} className="text-xs text-muted-foreground hover:underline">{lead.email}</a> : <span className="text-xs text-muted-foreground">-</span>}</TableCell>}
+                          <TableCell>
+                            <StagePill stage={lead.stage} subStage={lead.sub_stage} />
+                            {section === "lost" && lead.lost_reason && (
+                              <p className="text-[11px] text-red-600 mt-0.5">{formatStageLabel(lead.lost_reason)}</p>
+                            )}
+                          </TableCell>
                           <TableCell><TemperatureBadge temperature={lead.temperature} /></TableCell>
                           <TableCell><FollowupPill nextCallDate={lead.next_call_date} /></TableCell>
                           <TableCell>
@@ -2515,10 +2616,13 @@ export default function Leads() {
                                   {getInitials(assignee)}
                                 </div>
                               )}
-                              <Select 
+                              {assigningId !== lead.id || !canAssign ? (
+                                canAssign ? <button className="flex items-center gap-1 rounded px-1 py-1 text-xs hover:bg-muted" aria-label={`Assign ${lead.name}`} onClick={() => setAssigningId(lead.id)}>{assignee}<ChevronDown size={12} /></button> : <span className="text-xs">{assignee}</span>
+                              ) : <Select defaultOpen onOpenChange={open => { if (!open) setAssigningId(null); }}
                                 value={lead.assigned_to || "unassigned"} 
                                 onValueChange={(v) => {
-                                  assignLead.mutate({ id: lead.id, assigned_to: v });
+                                  if (v === "unassigned") assignLead.mutate({ id: lead.id, assigned_to: v });
+                                  else setAssignment({ recipient: v, ids: [lead.id] });
                                 }}
                                 disabled={!canAssign}
                               >
@@ -2528,27 +2632,35 @@ export default function Leads() {
                                   </SelectValue>
                                 </SelectTrigger>
                                 <SelectContent>
-                                  <SelectItem value="unassigned">Unassigned</SelectItem>
+                                  <SelectItem value="unassigned">Unassigned {syncState === "ready" && `(${employeeLeadStats.unassignedTotal})`}</SelectItem>
                                   {typedProfiles.filter(p => !!p?.user_id).map(p => (
                                     <SelectItem key={p.user_id} value={p.user_id}>
-                                      {p.display_name || "Unknown"}
+                                      {getProfileName(p.user_id)} {syncState === "ready" && `(${employeeLeadStats.assignedCounts.get(p.user_id) ?? 0})`} {employeeLeadStats.pendingCounts.has(p.user_id) && ` - ${employeeLeadStats.pendingCounts.get(p.user_id)} follow-ups due`}
                                     </SelectItem>
                                   ))}
                                 </SelectContent>
-                              </Select>
+                              </Select>}
                             </div>
                           </TableCell>
-                          <TableCell className="hidden lg:table-cell">{lead.lead_type ? (<span className="text-xs px-2 py-0.5 rounded bg-muted text-muted-foreground font-medium">{lead.lead_type}</span>) : "-"}</TableCell>
+                          {detailed && <><TableCell className="hidden lg:table-cell">{lead.lead_type ? (<span className="text-xs px-2 py-0.5 rounded bg-muted text-muted-foreground font-medium">{lead.lead_type}</span>) : "-"}</TableCell>
                           <TableCell className="hidden lg:table-cell text-sm text-foreground">{lead.budget || "-"}</TableCell>
                           <TableCell><ScoreBadge score={score} /></TableCell>
                           <TableCell className="text-xs text-muted-foreground whitespace-nowrap">{safeFormatDate(lead.created_at, "dd MMM yyyy")}</TableCell>
-                          <TableCell className="hidden xl:table-cell text-xs text-muted-foreground whitespace-nowrap">{safeFormatDate(lead.assign_date, "dd MMM yyyy", "-")}</TableCell>
+                          <TableCell className="hidden xl:table-cell text-xs text-muted-foreground whitespace-nowrap">{safeFormatDate(lead.assign_date, "dd MMM yyyy", "-")}</TableCell></>}
                           <TableCell><div className="flex gap-1">
-                            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openLeadDetail(lead)} title="View"><Eye className="h-3.5 w-3.5" /></Button>
-                            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setEditLead(lead)} title="Edit"><Edit className="h-3.5 w-3.5" /></Button>
-                            {lead.stage !== "lost" && lead.stage !== "converted" && (<Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => setLostLeadDialog(lead)} title="Mark as Lost"><Flag className="h-3.5 w-3.5" /></Button>)}
-                            
-                            <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => handleDelete(lead.id)} title="Delete"><Trash2 className="h-3.5 w-3.5" /></Button>
+                            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openLeadDetail(lead)} title="View" aria-label={`View ${lead.name}`}><Eye className="h-3.5 w-3.5" /></Button>
+                            {section === "deleted" ? (
+                              <>
+                                <Button variant="ghost" size="icon" className="h-7 w-7 text-emerald-600" onClick={() => handleRestoreLead(lead.id)} title="Restore lead" aria-label={`Restore ${lead.name}`}><RotateCcw className="h-3.5 w-3.5" /></Button>
+                                <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => handleDelete(lead.id)} title="Delete permanently" aria-label={`Delete ${lead.name} permanently`}><Trash2 className="h-3.5 w-3.5" /></Button>
+                              </>
+                            ) : (
+                              <>
+                                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setEditLead(lead)} title="Edit" aria-label={`Edit ${lead.name}`}><Edit className="h-3.5 w-3.5" /></Button>
+                                {lead.stage !== "lost" && lead.stage !== "converted" && (<Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => setLostLeadDialog(lead)} title="Mark as Lost" aria-label={`Mark ${lead.name} as lost`}><Flag className="h-3.5 w-3.5" /></Button>)}
+                                <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => handleDelete(lead.id)} title="Move to Deleted Leads" aria-label={`Move ${lead.name} to deleted`}><Trash2 className="h-3.5 w-3.5" /></Button>
+                              </>
+                            )}
                           </div></TableCell>
                         </TableRow>
                       );
@@ -2590,8 +2702,9 @@ export default function Leads() {
         </CardContent>
       </Card>
 
+      }
       {empModalOpen && (
-        <EmployeeLeadCountModal leads={leads} profiles={typedProfiles} open={empModalOpen} onClose={() => setEmpModalOpen(false)} onFilterByEmployee={(userId) => { setFilterAssignment("all"); }} />
+        <EmployeeLeadCountModal leads={leads} profiles={typedProfiles} open={empModalOpen} onClose={() => setEmpModalOpen(false)} onFilterByEmployee={(userId) => { setEmployeeFilter(userId); setFilterAssignment("all"); setSection("directory"); }} />
       )}
 
       <Dialog open={!!detailLead} onOpenChange={() => setDetailLead(null)}>
@@ -2668,10 +2781,17 @@ export default function Leads() {
                 {detailLead.phone && (<Button size="sm" variant="outline" asChild><a href={`tel:${detailLead.phone}`} onClick={() => logActivity(detailLead.id, "called", detailLead.phone || undefined)}><Phone className="mr-1 h-3 w-3" />Call</a></Button>)}
                 {detailLead.email && (<Button size="sm" variant="outline" asChild><a href={`mailto:${detailLead.email}`} onClick={() => logActivity(detailLead.id, "emailed", detailLead.email || undefined)}><Mail className="mr-1 h-3 w-3" />Email</a></Button>)}
                 {detailLead.phone && (<Button size="sm" variant="outline" asChild><a href={`https://wa.me/${detailLead.phone.replace(/[^0-9]/g, "")}`} target="_blank" rel="noopener noreferrer" onClick={() => logActivity(detailLead.id, "whatsapp", detailLead.phone || undefined)}><MessageCircle className="mr-1 h-3 w-3" />WhatsApp</a></Button>)}
-                {detailLead.stage !== "lost" && detailLead.stage !== "converted" && (<Button size="sm" variant="destructive" onClick={() => setLostLeadDialog(detailLead)}><Flag className="mr-1 h-3 w-3" />Mark as Lost</Button>)}
+                {!isDeletedLead(detailLead) && detailLead.stage !== "lost" && detailLead.stage !== "converted" && (<Button size="sm" variant="destructive" onClick={() => setLostLeadDialog(detailLead)}><Flag className="mr-1 h-3 w-3" />Mark as Lost</Button>)}
+                {isDeletedLead(detailLead) && (<Button size="sm" variant="outline" onClick={() => handleRestoreLead(detailLead.id)}><RotateCcw className="mr-1 h-3 w-3" />Restore Lead</Button>)}
                 
               </div>
-              <LeadCommentsPanel leadId={detailLead.id} leadStage={detailLead.stage} />
+              <LeadCommentsPanel key={detailLead.id} leadId={detailLead.id} leadStage={detailLead.stage}
+                dueDate={dueFollowup(detailLead, crmToday()) && detailLead.assigned_to ? detailLead.next_call_date : null}
+                isAssignee={detailLead.assigned_to === user?.id}
+                onScheduleChange={date => {
+                  setLeads(previous => previous.map(l => l.id === detailLead.id ? { ...l, next_call_date: date } : l));
+                  setDetailLead(previous => previous?.id === detailLead.id ? { ...previous, next_call_date: date } : previous);
+                }} />
             </div>
           )}
         </DialogContent>
@@ -2687,7 +2807,7 @@ export default function Leads() {
               <div className="grid gap-2"><Label>Lead Type</Label><Select value={editLead.lead_type || ""} onValueChange={v => setEditLead({ ...editLead, lead_type: v })}><SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger><SelectContent>{LEAD_TYPES.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent></Select></div>
               <div className="grid gap-2"><Label>Budget</Label><Select value={editLead.budget || ""} onValueChange={v => setEditLead({ ...editLead, budget: v })}><SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger><SelectContent>{BUDGETS.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent></Select></div>
               <div className="grid gap-2"><Label>Lead Temperature</Label><Select value={editLead.temperature || "warm"} onValueChange={v => setEditLead({ ...editLead, temperature: v })}><SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger><SelectContent>{LEAD_TEMPERATURE.map(t => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}</SelectContent></Select></div>
-              <div className="grid gap-2"><Label>Follow-up / Next Call Date</Label><Input type="date" value={editLead.next_call_date ? editLead.next_call_date.slice(0, 10) : ""} onChange={e => setEditLead({ ...editLead, next_call_date: e.target.value || null })} /></div>
+              <div className="grid gap-2"><Label>Follow-up / Next Call Date</Label><Input type="date" disabled={leads.some(l => l.id === editLead.id && !!l.assigned_to && dueFollowup(l, crmToday()))} title="For due follow-ups, log the call in lead details" value={editLead.next_call_date ? editLead.next_call_date.slice(0, 10) : ""} onChange={e => setEditLead({ ...editLead, next_call_date: e.target.value || null })} /></div>
               <div className="grid gap-2"><Label>Brand Stage</Label><Select value={editLead.stage || DEFAULT_LEAD_STAGE} onValueChange={v => setEditLead({ ...editLead, stage: v, sub_stage: "" })}><SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger><SelectContent>{LEAD_STAGES.map(s => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent></Select></div>
               <div className="grid gap-2"><Label>Sub Stage</Label><Select value={editLead.sub_stage || "none"} onValueChange={v => setEditLead({ ...editLead, sub_stage: v === "none" ? "" : v })}><SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger><SelectContent><SelectItem value="none">-- None --</SelectItem>{getSubStagesForStage(editLead.stage).map(s => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent></Select></div>
               <div className="grid gap-2"><Label>Status</Label><Select value={editLead.status} onValueChange={v => setEditLead({ ...editLead, status: v })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{LEAD_STATUSES.map(s => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent></Select></div>
@@ -2777,6 +2897,7 @@ function EmployeeLeadCountModal({ leads, profiles, open, onClose, onFilterByEmpl
     }
 
     for (const l of leads) {
+      if (isDeletedLead(l)) continue;
       if (!l.assigned_to) {
         unassignedCount++;
         continue;
@@ -2866,7 +2987,8 @@ function EmployeeLeadCountModal({ leads, profiles, open, onClose, onFilterByEmpl
   );
 }
 
-function downloadExcelTemplate() {
+async function downloadExcelTemplate() {
+  const XLSX = await import("xlsx");
   const template = [
     {
       "Name": "John Doe",

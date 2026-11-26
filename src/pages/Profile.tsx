@@ -1,7 +1,9 @@
-import { useEffect, useState, useRef } from "react";
+import { useMyProfile } from "@/hooks/useMyProfile";
+import { useEffect, useState, useRef, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useUserRoles } from "@/hooks/useAdmin";
+import { formatRoleLabel } from "@/lib/roles";
 import {
   Card,
   CardContent,
@@ -20,6 +22,8 @@ import {
 import { Badge } from "@/components/ui/badge";
 import {
   Camera,
+  Eye,
+  EyeOff,
   Save,
   KeyRound,
   Loader2,
@@ -36,35 +40,18 @@ export default function Profile() {
   const { toast } = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [displayName, setDisplayName] = useState("");
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const profile = useMyProfile();
+  const [nameDraft, setDisplayName] = useState<string | null>(null);
+  const displayName = nameDraft ?? profile.data?.display_name ?? "";
+  const avatarUrl = profile.data?.avatar_url;
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [updatingPassword, setUpdatingPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const [profileLoading, setProfileLoading] = useState(true);
-
-  useEffect(() => {
-    if (!user) return;
-    setProfileLoading(true);
-    supabase
-      .from("profiles")
-      .select("*")
-      .eq("user_id", user.id)
-      .maybeSingle()
-      .then(({ data, error }) => {
-        if (error) {
-          console.error("Profile fetch error:", error);
-        }
-        if (data) {
-          setDisplayName(data.display_name ?? "");
-          setAvatarUrl(data.avatar_url);
-        }
-        setProfileLoading(false);
-      });
-  }, [user]);
-
   const saveProfile = async () => {
     if (!user) return;
     if (!displayName.trim()) {
@@ -80,7 +67,6 @@ export default function Profile() {
       .from("profiles")
       .update({
         display_name: displayName.trim(),
-        avatar_url: avatarUrl,
       })
       .eq("user_id", user.id);
     setLoading(false);
@@ -91,6 +77,8 @@ export default function Profile() {
         variant: "destructive",
       });
     } else {
+      profile.update({ display_name: displayName.trim() });
+      setDisplayName(null);
       toast({ title: "Profile updated successfully" });
     }
   };
@@ -148,7 +136,6 @@ export default function Profile() {
         .getPublicUrl(path);
 
       const publicUrl = urlData.publicUrl;
-      setAvatarUrl(publicUrl);
 
       // Save to profile immediately
       const { error: updateError } = await supabase
@@ -163,6 +150,7 @@ export default function Profile() {
           variant: "destructive",
         });
       } else {
+        profile.update({ avatar_url: publicUrl });
         toast({ title: "Photo updated successfully" });
       }
     } catch (err: any) {
@@ -180,13 +168,6 @@ export default function Profile() {
     if (!user || !avatarUrl) return;
     setRemoving(true);
     try {
-      // Try to delete from storage (best-effort)
-      const match = avatarUrl.match(/\/avatars\/(.+)$/);
-      if (match?.[1]) {
-        await supabase.storage.from("avatars").remove([decodeURIComponent(match[1])]);
-      }
-
-      setAvatarUrl(null);
       const { error } = await supabase
         .from("profiles")
         .update({ avatar_url: null })
@@ -199,6 +180,12 @@ export default function Profile() {
           variant: "destructive",
         });
       } else {
+        profile.update({ avatar_url: null });
+        // Try to delete from storage (best-effort)
+        const match = avatarUrl.match(/\/avatars\/(.+)$/);
+        if (match?.[1]) {
+          await supabase.storage.from("avatars").remove([decodeURIComponent(match[1])]);
+        }
         toast({ title: "Photo removed" });
       }
     } catch (err: any) {
@@ -212,7 +199,11 @@ export default function Profile() {
     }
   };
 
+  const passwordTooShort = !!newPassword && newPassword.length < 6;
+  const passwordsMismatch = !!confirmPassword && newPassword !== confirmPassword;
+
   const updatePassword = async () => {
+    if (updatingPassword) return;
     if (!newPassword || newPassword.length < 6) {
       toast({
         title: "Password too short",
@@ -230,17 +221,24 @@ export default function Profile() {
       return;
     }
 
-    const { error } = await supabase.auth.updateUser({ password: newPassword });
-    if (error) {
-      toast({
-        title: "Error",
-        description: error.message,
-        variant: "destructive",
-      });
-    } else {
-      toast({ title: "Password updated successfully" });
-      setNewPassword("");
-      setConfirmPassword("");
+    setUpdatingPassword(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
+        toast({
+          title: "Error",
+          description: error.message,
+          variant: "destructive",
+        });
+      } else {
+        toast({ title: "Password updated successfully" });
+        setNewPassword("");
+        setConfirmPassword("");
+        setShowNewPassword(false);
+        setShowConfirmPassword(false);
+      }
+    } finally {
+      setUpdatingPassword(false);
     }
   };
 
@@ -248,10 +246,19 @@ export default function Profile() {
     .slice(0, 2)
     .toUpperCase();
 
-  if (profileLoading) {
+  if (profile.isLoading) {
     return (
       <div className="flex items-center justify-center h-64">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  if (profile.isError && !profile.data) {
+    return (
+      <div role="alert" className="p-6 text-sm text-destructive flex items-center gap-3">
+        <span>{profile.error.message}</span>
+        <Button variant="outline" size="sm" onClick={() => void profile.refetch()}>Retry</Button>
       </div>
     );
   }
@@ -314,7 +321,7 @@ export default function Profile() {
               <div className="flex flex-wrap gap-2">
                 {roles?.map((r) => (
                   <Badge key={r} variant="secondary">
-                    {r}
+                    {formatRoleLabel(r)}
                   </Badge>
                 ))}
               </div>
@@ -375,31 +382,63 @@ export default function Profile() {
         <CardContent className="space-y-4 max-w-md">
           <div className="grid gap-2">
             <Label htmlFor="newPassword">New Password</Label>
-            <Input
-              id="newPassword"
-              type="password"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              minLength={6}
-              placeholder="Enter new password"
-              autoComplete="new-password"
-            />
+            <div className="relative">
+              <Input
+                id="newPassword"
+                type={showNewPassword ? "text" : "password"}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                minLength={6}
+                placeholder="Enter new password"
+                autoComplete="new-password"
+                className="pr-11"
+              />
+              <button
+                type="button"
+                aria-label={showNewPassword ? "Hide new password" : "Show new password"}
+                onClick={() => setShowNewPassword(v => !v)}
+                className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-muted-foreground"
+              >
+                {showNewPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+              </button>
+            </div>
+            {passwordTooShort && (
+              <p role="alert" className="text-xs text-destructive">Password must be at least 6 characters.</p>
+            )}
           </div>
           <div className="grid gap-2">
             <Label htmlFor="confirmPassword">Confirm Password</Label>
-            <Input
-              id="confirmPassword"
-              type="password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              minLength={6}
-              placeholder="Re-enter new password"
-              autoComplete="new-password"
-            />
+            <div className="relative">
+              <Input
+                id="confirmPassword"
+                type={showConfirmPassword ? "text" : "password"}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                minLength={6}
+                placeholder="Re-enter new password"
+                autoComplete="new-password"
+                className="pr-11"
+              />
+              <button
+                type="button"
+                aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
+                onClick={() => setShowConfirmPassword(v => !v)}
+                className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-muted-foreground"
+              >
+                {showConfirmPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+              </button>
+            </div>
+            {passwordsMismatch && (
+              <p role="alert" className="text-xs text-destructive">Passwords do not match.</p>
+            )}
           </div>
-          <Button onClick={updatePassword} variant="outline">
-            <KeyRound className="h-4 w-4 mr-2" />
-            Update Password
+          <Button
+            onClick={updatePassword}
+            variant="outline"
+            disabled={updatingPassword || !newPassword || passwordTooShort || passwordsMismatch}
+          >
+            {updatingPassword ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <KeyRound className="h-4 w-4 mr-2" />}
+            {updatingPassword ? "Updating..." : "Update Password"}
           </Button>
         </CardContent>
       </Card>

@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useSettingsQuery, useSettingsInsert, useSettingsUpdate, useSettingsDelete } from "@/hooks/useSettings";
+import { useConfirm } from "@/components/ConfirmDialog";
 import {
   Building2, HelpCircle, LayoutDashboard, Menu, Upload, Bot, FileText, Mail,
   Target, ListChecks, FolderOpen, Wallet, Boxes, ScrollText, FormInput, Wrench,
@@ -19,18 +20,21 @@ import {
 
 // ---------- Generic CRUD list component ----------
 function CrudSection<T extends { id: string; is_active?: boolean }>({
-  title, description, icon: Icon, table, columns, renderForm, renderRow,
+  title, description, icon: Icon, table, columns, renderForm, renderRow, showRow,
 }: {
   title: string; description: string; icon: any;
   table: Parameters<typeof useSettingsQuery>[0];
   columns: string[];
+  showRow?: (item: T) => boolean;
   renderForm: (values: Record<string, any>, set: (v: Record<string, any>) => void) => React.ReactNode;
   renderRow: (item: T) => React.ReactNode[];
 }) {
-  const { data = [], isLoading } = useSettingsQuery<T>(table);
+  const { data: records = [], isLoading, isError, error, refetch } = useSettingsQuery<T>(table);
+  const data = showRow ? records.filter(showRow) : records;
   const insert = useSettingsInsert(table);
   const update = useSettingsUpdate(table);
   const del = useSettingsDelete(table);
+  const confirmAction = useConfirm();
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<Record<string, any>>({});
   const [editId, setEditId] = useState<string | null>(null);
@@ -76,6 +80,11 @@ function CrudSection<T extends { id: string; is_active?: boolean }>({
       <CardContent>
         {isLoading ? (
           <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
+        ) : isError ? (
+          <div role="alert" className="flex items-center justify-between gap-3 py-6 text-sm text-destructive">
+            <span>Could not load {title.toLowerCase()}{error instanceof Error ? `: ${error.message}` : "."}</span>
+            <Button variant="outline" size="sm" onClick={() => void refetch()}>Retry</Button>
+          </div>
         ) : data.length === 0 ? (
           <p className="text-sm text-muted-foreground text-center py-6">No {title.toLowerCase()} configured yet</p>
         ) : (
@@ -93,10 +102,24 @@ function CrudSection<T extends { id: string; is_active?: boolean }>({
                     {renderRow(item).map((cell, i) => <TableCell key={i}>{cell}</TableCell>)}
                     <TableCell>
                       <div className="flex gap-1">
-                        <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => handleEdit(item)}>
+                        <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => handleEdit(item)} aria-label={`Edit ${title} item`}>
                           <Edit className="h-3.5 w-3.5" />
                         </Button>
-                        <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => del.mutate(item.id)}>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 text-destructive"
+                          aria-label={`Delete ${title} item`}
+                          onClick={async () => {
+                            const ok = await confirmAction({
+                              title: `Delete ${title} entry?`,
+                              description: "This setting item will be permanently deleted.",
+                              confirmLabel: "Delete",
+                              destructive: true,
+                            });
+                            if (ok) del.mutate(item.id);
+                          }}
+                        >
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </div>
@@ -253,7 +276,7 @@ function LeadStatusSection() {
 function CategoriesSection() {
   return (
     <CrudSection<any>
-      title="Categories" description="Organize leads, contacts, and helpdesk by category" icon={FolderOpen} table="categories"
+      title="Categories" description="Organize leads and expenses by category" icon={FolderOpen} table="categories" showRow={item => !["contact", "contacts", "helpdesk"].includes(item.type)}
       columns={["Name", "Type", "Status"]}
       renderForm={(v, set) => (
         <>
@@ -265,8 +288,6 @@ function CategoriesSection() {
               <SelectContent>
                 <SelectItem value="general">General</SelectItem>
                 <SelectItem value="lead">Lead</SelectItem>
-                <SelectItem value="contact">Contact</SelectItem>
-                <SelectItem value="helpdesk">Helpdesk</SelectItem>
                 <SelectItem value="expense">Expense</SelectItem>
               </SelectContent>
             </Select>
@@ -389,7 +410,7 @@ function EmailSettingSection() {
 function CustomFieldsSection() {
   return (
     <CrudSection<any>
-      title="Custom Fields" description="Add custom fields to any module" icon={FormInput} table="custom_fields"
+      title="Custom Fields" description="Add custom fields to any module" icon={FormInput} table="custom_fields" showRow={item => !["contacts", "quotations", "reports", "helpdesk", "messenger", "holidays", "digilocker"].includes(item.module?.toLowerCase())}
       columns={["Field Name", "Module", "Type", "Required"]}
       renderForm={(v, set) => (
         <>
@@ -400,10 +421,8 @@ function CustomFieldsSection() {
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="leads">Leads</SelectItem>
-                <SelectItem value="contacts">Contacts</SelectItem>
                 <SelectItem value="deals">Deals</SelectItem>
                 <SelectItem value="activities">Activities</SelectItem>
-                <SelectItem value="helpdesk">Helpdesk</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -442,7 +461,7 @@ function CustomFieldsSection() {
 function ServicesSection() {
   return (
     <CrudSection<any>
-      title="Services" description="Manage your service catalog for quotations" icon={Wrench} table="services"
+      title="Services" description="Manage your service catalog" icon={Wrench} table="services"
       columns={["Name", "Price", "Unit", "Status"]}
       renderForm={(v, set) => (
         <>
@@ -472,10 +491,9 @@ function ModulesSection() {
   const update = useSettingsUpdate("modules");
 
   const defaultModules = [
-    { name: "Leads", slug: "leads" }, { name: "Contacts", slug: "contacts" }, { name: "Deals", slug: "deals" },
-    { name: "Activities", slug: "activities" }, { name: "Helpdesk", slug: "helpdesk" }, { name: "Attendance", slug: "attendance" },
-    { name: "Marketing", slug: "marketing" }, { name: "Quotations", slug: "quotations" }, { name: "Holidays", slug: "holidays" },
-    { name: "Reports", slug: "reports" },
+    { name: "Leads", slug: "leads" }, { name: "Deals", slug: "deals" },
+    { name: "Activities", slug: "activities" }, { name: "Attendance", slug: "attendance" },
+    { name: "Marketing", slug: "marketing" },
   ];
 
   const getModuleState = (slug: string) => {
@@ -522,7 +540,7 @@ function ModulesSection() {
 function TermsSection() {
   return (
     <CrudSection<any>
-      title="Terms & Conditions" description="Manage T&C for quotations and invoices" icon={ScrollText} table="terms_conditions"
+      title="Terms & Conditions" description="Manage invoice terms and conditions" icon={ScrollText} table="terms_conditions"
       columns={["Title", "Default", "Status"]}
       renderForm={(v, set) => (
         <>
@@ -600,7 +618,7 @@ function ManageMenuSection() {
       </CardHeader>
       <CardContent>
         <div className="space-y-2">
-          {["Dashboard", "Leads", "Contacts", "Deals", "Activities", "Helpdesk", "Attendance", "Marketing", "Quotations", "Holidays", "Reports"].map((item, i) => (
+          {["Dashboard", "Leads", "Deals", "Activities", "Attendance", "Marketing"].map((item, i) => (
             <div key={item} className="flex items-center justify-between p-3 rounded-lg bg-muted/50">
               <div className="flex items-center gap-3">
                 <span className="text-xs text-muted-foreground font-mono w-6">{i + 1}</span>
@@ -661,11 +679,8 @@ function HelpSection() {
           { title: "Getting Started", desc: "Learn how to set up your CRM and start managing leads" },
           { title: "Lead Management", desc: "Import, score, and convert leads efficiently" },
           { title: "Deal Pipeline", desc: "Track deals through stages from prospecting to close" },
-          { title: "Helpdesk & Tickets", desc: "Manage customer support tickets and complaints" },
-          { title: "Attendance Tracking", desc: "Check in/out, apply for leaves, and view reports" },
+          { title: "Attendance Tracking", desc: "Check in and out and track attendance" },
           { title: "Marketing Campaigns", desc: "Create campaigns, track ROI, and measure performance" },
-          { title: "Quotations", desc: "Generate professional quotes with line items and T&C" },
-          { title: "Reports & Analytics", desc: "View dashboards, export data, and generate reports" },
         ].map(item => (
           <div key={item.title} className="p-4 rounded-lg bg-muted/50 hover:bg-muted transition-colors cursor-pointer">
             <p className="text-sm font-medium">{item.title}</p>

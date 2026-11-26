@@ -27,6 +27,9 @@ async function ensureRole(supabase: ReturnType<typeof createClient>, userId: str
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+  if (req.method !== "POST" || req.headers.get("Authorization") !== "Bearer " + Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")) {
+    return new Response("Forbidden", { status: 403, headers: corsHeaders });
+  }
   try {
     const supabase = createClient(
       Deno.env.get("SUPABASE_URL")!,

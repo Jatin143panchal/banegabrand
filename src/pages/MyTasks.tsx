@@ -1,7 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
-import { notifyTaskCompleted } from "@/services/emailService";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,7 +18,17 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Loader2, Building2, Send, ClipboardList, Clock, CheckCircle, AlertTriangle, XCircle, Filter } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useToast } from "@/hooks/use-toast";
-import { format, isBefore, isToday, startOfDay } from "date-fns";
+import { format } from "date-fns";
+import {
+  getDueBucket,
+  isMissingTableError,
+  mapActivityToTaskRow,
+  normalizeTaskStatus,
+  toActivityTaskStatus,
+  type ActivityTaskSource,
+  type TaskStatus,
+  type UnifiedTaskRow,
+} from "@/lib/myTasks";
 
 const STATUSES = ["not_started", "in_progress", "review", "completed", "blocked"] as const;
 
@@ -38,25 +47,6 @@ const PRIORITY_COLORS: Record<string, string> = {
   low: "bg-gray-100 text-gray-700 border-gray-200",
 };
 
-interface ProjectTaskRow {
-  id: string;
-  project_id: string;
-  task_name: string;
-  description: string | null;
-  department: string | null;
-  priority: string;
-  status: string;
-  due_date: string | null;
-  completion_date: string | null;
-  employee_remarks: string | null;
-  assigned_to_email: string | null;
-  projects: {
-    name: string;
-    project_id: string;
-    brand_name: string | null;
-  } | null;
-}
-
 interface TaskHistoryRow {
   id: string;
   task_id: string;
@@ -70,14 +60,8 @@ interface TaskHistoryRow {
 
 type StatFilter = "all" | "not_started" | "in_progress" | "review" | "completed" | "blocked" | "overdue" | "today";
 
-function getDueBucket(dueDate: string | null) {
-  if (!dueDate) return "no_date";
-  const d = startOfDay(new Date(dueDate));
-  const today = startOfDay(new Date());
-  if (isBefore(d, today)) return "overdue";
-  if (isToday(d)) return "today";
-  return "later";
-}
+let projectTasksTableMissing = false;
+let taskHistoryTableMissing = false;
 
 function StatFilterCard({
   label,
@@ -118,6 +102,12 @@ function StatFilterCard({
   );
 }
 
+function formatTaskDate(value: string | null | undefined, fmt: string): string {
+  if (!value) return "—";
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? "—" : format(d, fmt);
+}
+
 // ============================================================
 // Task Detail Dialog
 // ============================================================
@@ -125,10 +115,12 @@ function TaskDetailDialog({
   task,
   open,
   onOpenChange,
+  onTaskUpdated,
 }: {
-  task: ProjectTaskRow | null;
+  task: UnifiedTaskRow | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onTaskUpdated: (next: UnifiedTaskRow) => void;
 }) {
   const { user } = useAuth();
   const qc = useQueryClient();
@@ -137,53 +129,83 @@ function TaskDetailDialog({
 
   const { data: history = [], isLoading: historyLoading } = useQuery({
     queryKey: ["task_history", task?.id],
-    enabled: !!task?.id && open,
+    enabled: !!task?.id && open && task.source === "project" && !taskHistoryTableMissing,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("task_history")
         .select("*")
         .eq("task_id", task!.id)
         .order("created_at", { ascending: true });
-      if (error) throw error;
+      if (error) {
+        if (isMissingTableError(error)) {
+          taskHistoryTableMissing = true;
+          return [];
+        }
+        throw error;
+      }
       return data as unknown as TaskHistoryRow[];
     },
   });
 
   const updateStatus = useMutation({
-    mutationFn: async (status: string) => {
+    mutationFn: async (status: TaskStatus) => {
       if (!task) return;
-      const patch: any = { status };
-      if (status === "completed") patch.completion_date = new Date().toISOString();
+      if (task.source === "activity") {
+        const completed = status === "completed";
+        const { error: updateError } = await supabase
+          .from("activities")
+          .update({
+            task_status: toActivityTaskStatus(status),
+            completed,
+            completed_at: completed ? new Date().toISOString() : null,
+          })
+          .eq("id", task.id);
+        if (updateError) throw updateError;
+        return;
+      }
+
+      const patch = {
+        status,
+        ...(status === "completed" ? { completion_date: new Date().toISOString() } : {}),
+      };
       const { error: updateError } = await supabase
         .from("project_tasks")
         .update(patch)
         .eq("id", task.id);
       if (updateError) throw updateError;
-      const { error: historyError } = await supabase.from("task_history").insert({
-        task_id: task.id,
-        changed_by_email: user?.email ?? null,
-        action_type: "status_change",
-        old_value: task.status || "not_started",
-        new_value: status,
-      });
-      if (historyError) throw historyError;
+      if (!taskHistoryTableMissing) {
+        const { error: historyError } = await supabase.from("task_history").insert({
+          task_id: task.id,
+          changed_by_email: user?.email ?? null,
+          action_type: "status_change",
+          old_value: task.status || "not_started",
+          new_value: status,
+        });
+        if (historyError) {
+          if (isMissingTableError(historyError)) taskHistoryTableMissing = true;
+          else throw historyError;
+        }
+      }
 
       if (status === "completed") {
         const explicitRemark = message.trim() || task.employee_remarks || null;
-        notifyTaskCompleted({
+        import("@/services/emailService").then(({ notifyTaskCompleted }) => notifyTaskCompleted({
           taskId: task.id,
           explicitRemark,
           completedByName: user?.email || "Banega Brand Team",
-        }).then((res) => {
+        })).then((res) => {
           if (res?.success) {
             toast({ title: "Completion email sent to client from team@banegabrand.com" });
           }
-        });
+        }).catch(() => toast({ title: "Could not send completion email", variant: "destructive" }));
       }
     },
-    onSuccess: () => {
+    onSuccess: (_data, status) => {
+      if (task) onTaskUpdated({ ...task, status });
       qc.invalidateQueries({ queryKey: ["my_tasks"] });
-      qc.invalidateQueries({ queryKey: ["task_history", task?.id] });
+      qc.invalidateQueries({ queryKey: ["team_tasks_all"] });
+      qc.invalidateQueries({ queryKey: ["admin", "activities"] });
+      if (task?.source === "project") qc.invalidateQueries({ queryKey: ["task_history", task.id] });
       toast({ title: "Status updated" });
     },
     onError: (e: any) =>
@@ -193,23 +215,39 @@ function TaskDetailDialog({
   const sendRemark = useMutation({
     mutationFn: async (text: string) => {
       if (!task || !text.trim()) return;
+      if (task.source === "activity") {
+        const { error: updateError } = await supabase
+          .from("activities")
+          .update({ employee_remarks: text })
+          .eq("id", task.id);
+        if (updateError) throw updateError;
+        return;
+      }
+
       const { error: updateError } = await supabase
         .from("project_tasks")
         .update({ employee_remarks: text })
         .eq("id", task.id);
       if (updateError) throw updateError;
-      const { error: historyError } = await supabase.from("task_history").insert({
-        task_id: task.id,
-        changed_by_email: user?.email ?? null,
-        action_type: "remark",
-        message: text,
-      });
-      if (historyError) throw historyError;
+      if (!taskHistoryTableMissing) {
+        const { error: historyError } = await supabase.from("task_history").insert({
+          task_id: task.id,
+          changed_by_email: user?.email ?? null,
+          action_type: "remark",
+          message: text,
+        });
+        if (historyError) {
+          if (isMissingTableError(historyError)) taskHistoryTableMissing = true;
+          else throw historyError;
+        }
+      }
     },
-    onSuccess: () => {
+    onSuccess: (_data, text) => {
+      if (task) onTaskUpdated({ ...task, employee_remarks: text });
       setMessage("");
       qc.invalidateQueries({ queryKey: ["my_tasks"] });
-      qc.invalidateQueries({ queryKey: ["task_history", task?.id] });
+      qc.invalidateQueries({ queryKey: ["team_tasks_all"] });
+      if (task?.source === "project") qc.invalidateQueries({ queryKey: ["task_history", task.id] });
       toast({ title: "Update saved" });
     },
     onError: (e: any) =>
@@ -244,7 +282,7 @@ function TaskDetailDialog({
           </span>
           {task.due_date && (
             <span className="text-xs text-muted-foreground">
-              Due {format(new Date(task.due_date), "dd MMM yyyy")}
+              Due {formatTaskDate(task.due_date, "dd MMM yyyy")}
             </span>
           )}
         </div>
@@ -253,7 +291,7 @@ function TaskDetailDialog({
           <span className="text-sm text-muted-foreground">Status:</span>
           <Select
             value={task.status || "not_started"}
-            onValueChange={(v) => updateStatus.mutate(v)}
+            onValueChange={(v) => updateStatus.mutate(v as TaskStatus)}
           >
             <SelectTrigger className="w-40 h-8">
               <SelectValue />
@@ -270,10 +308,23 @@ function TaskDetailDialog({
 
         <div className="flex-1 min-h-0 flex flex-col border rounded-md">
           <div className="px-3 py-2 border-b bg-muted/40">
-            <p className="text-xs font-medium uppercase text-muted-foreground">History</p>
+            <p className="text-xs font-medium uppercase text-muted-foreground">
+              {task.source === "activity" ? "Notes & Remarks" : "History"}
+            </p>
           </div>
           <ScrollArea className="flex-1 p-3">
-            {historyLoading ? (
+            {task.source === "activity" ? (
+              task.employee_remarks ? (
+                <div className="rounded-lg border bg-card p-2.5">
+                  <p className="text-xs font-medium mb-1">Latest remark</p>
+                  <p className="text-sm whitespace-pre-wrap">{task.employee_remarks}</p>
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground text-center py-6">
+                  No updates yet
+                </p>
+              )
+            ) : historyLoading ? (
               <div className="flex justify-center py-6">
                 <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
               </div>
@@ -288,7 +339,7 @@ function TaskDetailDialog({
                     <div className="flex items-center justify-between mb-1">
                       <span className="text-xs font-medium">{h.changed_by_email || "Unknown"}</span>
                       <span className="text-xs text-muted-foreground">
-                        {format(new Date(h.created_at), "dd MMM, HH:mm")}
+                        {formatTaskDate(h.created_at, "dd MMM, HH:mm")}
                       </span>
                     </div>
                     {h.action_type === "status_change" ? (
@@ -346,47 +397,81 @@ function TaskDetailDialog({
 // ============================================================
 export default function MyTasks() {
   const { user } = useAuth();
-  const [selectedTask, setSelectedTask] = useState<ProjectTaskRow | null>(null);
+  const [selectedTask, setSelectedTask] = useState<UnifiedTaskRow | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [statFilter, setStatFilter] = useState<StatFilter>("all");
 
-  const { data: tasks = [], isLoading } = useQuery({
-    queryKey: ["my_tasks", user?.email],
-    enabled: !!user?.email,
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("project_tasks")
-        .select(`
-          id, project_id, task_name, description, department,
-          priority, status, due_date, completion_date, employee_remarks,
-          assigned_to_email,
-          projects ( name, project_id, brand_name )
-        `)
-        .eq("assigned_to_email", user?.email)
-        .order("due_date", { ascending: true });
-      if (error) throw error;
-      return data as unknown as ProjectTaskRow[];
+  const { data: tasks = [], isLoading, isError, error, refetch } = useQuery({
+    queryKey: ["my_tasks", user?.id, user?.email, "list"],
+    enabled: !!user?.id || !!user?.email,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const fetchProjectTasks = async (): Promise<UnifiedTaskRow[]> => {
+        if (!user?.email || projectTasksTableMissing) return [];
+        const { data, error } = await supabase
+          .from("project_tasks")
+          .select(`
+            id, project_id, task_name, description, department,
+            priority, status, due_date, completion_date, employee_remarks,
+            assigned_to_email,
+            projects ( name, project_id, brand_name )
+          `)
+          .eq("assigned_to_email", user.email)
+          .order("due_date", { ascending: true })
+          .abortSignal(signal);
+        if (error) {
+          if (isMissingTableError(error)) {
+            projectTasksTableMissing = true;
+            return [];
+          }
+          throw error;
+        }
+        return ((data as any[]) || []).map((row) => ({
+          ...row,
+          source: "project" as const,
+          status: normalizeTaskStatus(row.status),
+        }));
+      };
+
+      const fetchActivityTasks = async (): Promise<UnifiedTaskRow[]> => {
+        if (!user?.id) return [];
+        const { data, error } = await supabase
+          .from("activities")
+          .select("id,title,type,description,task_status,completed,due_date,completed_at,employee_remarks,contact_name")
+          .eq("assigned_to", user.id)
+          .order("created_at", { ascending: false })
+          .abortSignal(signal);
+        if (error) throw error;
+        return ((data as ActivityTaskSource[]) || []).map((row) =>
+          mapActivityToTaskRow(row, user.email ?? null)
+        );
+      };
+
+      const [projectRows, activityRows] = await Promise.all([
+        fetchProjectTasks(),
+        fetchActivityTasks(),
+      ]);
+
+      return [...projectRows, ...activityRows].sort((a, b) => {
+        if (!a.due_date && !b.due_date) return 0;
+        if (!a.due_date) return 1;
+        if (!b.due_date) return -1;
+        return a.due_date.localeCompare(b.due_date);
+      });
     },
   });
 
   const counts = useMemo(() => {
-    const byStatus = STATUSES.reduce(
-      (acc, s) => ({
-        ...acc,
-        [s]: tasks.filter((t) => (t.status || "not_started") === s).length,
-      }),
-      {} as Record<string, number>
-    );
-    return {
-      total: tasks.length,
-      ...byStatus,
-      overdue: tasks.filter(
-        (t) => getDueBucket(t.due_date) === "overdue" && t.status !== "completed"
-      ).length,
-      today: tasks.filter(
-        (t) => getDueBucket(t.due_date) === "today" && t.status !== "completed"
-      ).length,
-    };
+    const counts: Record<string, number> = { total: tasks.length, overdue: 0, today: 0 };
+    for (const status of STATUSES) counts[status] = 0;
+    for (const task of tasks) {
+      const status = task.status || "not_started";
+      if (STATUSES.some(value => value === status)) counts[status]++;
+      if (status === "completed") continue;
+      const bucket = getDueBucket(task.due_date);
+      if (bucket === "today" || bucket === "overdue") counts[bucket]++;
+    }
+    return counts;
   }, [tasks]);
 
   const filteredTasks = useMemo(() => {
@@ -403,7 +488,7 @@ export default function MyTasks() {
     });
   }, [tasks, statFilter]);
 
-  const openTask = (task: ProjectTaskRow) => {
+  const openTask = (task: UnifiedTaskRow) => {
     setSelectedTask(task);
     setDialogOpen(true);
   };
@@ -412,6 +497,15 @@ export default function MyTasks() {
     return (
       <div className="flex items-center justify-center h-64">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  if (isError) {
+    return (
+      <div role="alert" className="p-6 text-sm text-destructive flex items-center gap-3">
+        <span>Could not load tasks{error instanceof Error ? `: ${error.message}` : "."}</span>
+        <Button variant="outline" size="sm" onClick={() => void refetch()}>Retry</Button>
       </div>
     );
   }
@@ -574,7 +668,7 @@ export default function MyTasks() {
                     </span>
                   </TableCell>
                   <TableCell className="text-sm">
-                    {t.due_date ? format(new Date(t.due_date), "dd MMM yyyy") : "—"}
+                    {formatTaskDate(t.due_date, "dd MMM yyyy")}
                   </TableCell>
                   <TableCell>
                     <Badge variant="secondary">
@@ -604,6 +698,7 @@ export default function MyTasks() {
         task={selectedTask}
         open={dialogOpen}
         onOpenChange={setDialogOpen}
+        onTaskUpdated={setSelectedTask}
       />
     </div>
   );

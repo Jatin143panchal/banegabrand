@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 
-type Tables = "leads" | "contacts" | "deals" | "activities";
+type Tables = "leads" | "deals" | "activities";
 
 export function useCrmQuery<T>(table: Tables) {
   const { user } = useAuth();
@@ -14,6 +14,7 @@ export function useCrmQuery<T>(table: Tables) {
       return data as T[];
     },
     enabled: !!user,
+    refetchInterval: 30_000,
   });
 }
 
@@ -26,7 +27,11 @@ export function useCrmInsert<T extends Record<string, unknown>>(table: Tables) {
       if (error) throw error;
       return data;
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: [table] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: [table] });
+      void queryClient.invalidateQueries({ queryKey: ["admin", "dashboard-summary"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin", table] });
+    },
   });
 }
 
@@ -38,7 +43,11 @@ export function useCrmUpdate<T extends Record<string, unknown>>(table: Tables) {
       if (error) throw error;
       return data;
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: [table] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: [table] });
+      void queryClient.invalidateQueries({ queryKey: ["admin", "dashboard-summary"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin", table] });
+    },
   });
 }
 
@@ -49,6 +58,10 @@ export function useCrmDelete(table: Tables) {
       const { error } = await supabase.from(table).delete().eq("id", id);
       if (error) throw error;
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: [table] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: [table] });
+      void queryClient.invalidateQueries({ queryKey: ["admin", "dashboard-summary"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin", table] });
+    },
   });
 }

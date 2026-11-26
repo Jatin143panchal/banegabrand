@@ -8,3 +8,10 @@ verify_jwt = false
 
 [functions.send-email]
 verify_jwt = false
+
+# The handler validates the access token against Auth before checking database roles.
+[functions.create-employee]
+verify_jwt = false
+
+[functions.update-employee-password]
+verify_jwt = false

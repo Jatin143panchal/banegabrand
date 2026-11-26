@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
+import { checkLeadRecipient } from "@/lib/followups";
 import { logLeadActivity } from "@/hooks/useLeadActivity";
 
 export interface LeadComment {
@@ -39,12 +40,29 @@ export function useAddLeadComment() {
       comment,
       callOutcome,
       nextCallDate,
+      dueDate,
     }: {
       leadId: string;
       comment: string;
       callOutcome?: string;
       nextCallDate?: string;
+      dueDate?: string;
     }) => {
+      if (dueDate) {
+        const { error } = await supabase.rpc("finish_followup_call", {
+          _lead_id: leadId, _expected_date: dueDate, _outcome: callOutcome ?? "", _note: comment, _next_date: nextCallDate ?? null,
+        });
+        if (!error) return;
+        // Older installations can still record a call before changing its schedule.
+        if (error.code !== "PGRST202") throw new Error(error.message);
+        const { data: current, error: readError } = await supabase.from("leads").select("id,assign_date")
+          .eq("id", leadId).eq("assigned_to", user!.id).eq("next_call_date", dueDate).maybeSingle();
+        if (readError || !current) throw new Error(readError?.message || "Follow-up changed. Refresh the lead.");
+        const since = Math.max(Date.parse(dueDate + "T00:00:00+05:30"), current.assign_date ? Date.parse(current.assign_date) : 0);
+        const attempt = await supabase.from("lead_activity_log").select("id").eq("lead_id", leadId)
+          .eq("user_id", user!.id).eq("action", "called").gte("created_at", new Date(since).toISOString()).limit(1);
+        if (attempt.error || !attempt.data?.length) throw new Error(attempt.error?.message || "Use Call on this lead before saving the outcome.");
+      }
       const { data, error } = await supabase
         .from("lead_comments")
         .insert({
@@ -56,10 +74,13 @@ export function useAddLeadComment() {
         })
         .select()
         .single();
-      if (error) throw error;
+      if (error) throw new Error(error.message);
 
-      if (nextCallDate) {
-        await supabase.from("leads").update({ next_call_date: nextCallDate }).eq("id", leadId);
+      if (nextCallDate || dueDate) {
+        let update = supabase.from("leads").update({ next_call_date: nextCallDate ?? null }).eq("id", leadId);
+        if (dueDate) update = update.eq("assigned_to", user!.id).eq("next_call_date", dueDate);
+        const result = await update.select("id").maybeSingle();
+        if (result.error || !result.data) throw new Error("Call note saved. Schedule was not updated: " + (result.error?.message || "lead changed"));
       }
 
       await logLeadActivity(leadId, user!.id, "note", comment);
@@ -79,6 +100,7 @@ export function useBulkAssignLeads() {
 
   return useMutation({
     mutationFn: async ({ leadIds, assignedTo }: { leadIds: string[]; assignedTo: string }) => {
+      await checkLeadRecipient(assignedTo);
       const { error } = await supabase
         .from("leads")
         .update({ assigned_to: assignedTo })

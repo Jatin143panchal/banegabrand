@@ -2,41 +2,45 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { StatCard } from "@/components/StatCard";
-import { useAdminQuery, useAllProfiles } from "@/hooks/useAdmin";
+import { useQuery } from "@tanstack/react-query";
+import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/contexts/AuthContext";
+import { useAllProfiles } from "@/hooks/useAdmin";
+import { formatStatusLabel } from "@/lib/roles";
+import { fetchDashboardSummaryWithFallback } from "@/lib/supabaseFallbacks";
 import { Users, Handshake, TrendingUp, IndianRupee, Target, Ban, CheckCircle2, Loader2 } from "lucide-react";
-import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from "recharts";
+import { useState } from "react";
 import LeadActivityFeed from "@/components/LeadActivityFeed";
 
-const COLORS = ["hsl(210, 90%, 45%)", "hsl(170, 60%, 42%)", "hsl(38, 92%, 50%)", "hsl(0, 72%, 51%)", "hsl(280, 60%, 50%)"];
+const chartColors = ["hsl(210, 90%, 45%)", "hsl(170, 60%, 42%)", "hsl(38, 92%, 50%)"];
+
+function LeadStatusChart({ data }: { data: { name: string; value: number }[] }) {
+  const [highlight, setHighlight] = useState<string | null>(null);
+  const total = data.reduce((sum, item) => sum + item.value, 0);
+  let angle = -Math.PI / 2;
+  const active = data.find(item => item.name === highlight);
+  return <svg viewBox="0 0 200 200" className="mx-auto h-[200px] w-[200px]" aria-label="Lead business status">
+    {data.map((item, i) => {
+      const from = angle;
+      const fraction = item.value / total;
+      angle += fraction * 2 * Math.PI;
+      const arc = [
+        "M", 100 + 65 * Math.cos(from), 100 + 65 * Math.sin(from),
+        "A", 65, 65, 0, fraction > 0.5 ? 1 : 0, 1, 100 + 65 * Math.cos(angle), 100 + 65 * Math.sin(angle),
+      ].join(" ");
+      const label = item.name + " " + item.value;
+      return <g key={item.name} tabIndex={0} role="img" aria-label={label} fill="none" stroke={chartColors[i]} strokeWidth={30}
+        onMouseEnter={() => setHighlight(item.name)} onMouseLeave={() => setHighlight(null)}
+        onFocus={() => setHighlight(item.name)} onBlur={() => setHighlight(null)}>
+        <title>{label}</title>
+        {data.length === 1 ? <circle cx={100} cy={100} r={65} /> : <path d={arc} />}
+      </g>;
+    })}
+    {active && <text x={100} y={104} textAnchor="middle" className="fill-foreground text-xs">{active.name} {active.value}</text>}
+  </svg>;
+}
 
 const formatCurrency = (val: number) => `₹${(val / 100000).toFixed(1)}L`;
-
-interface Lead {
-  id: string;
-  name: string;
-  status: string;
-  value: number | null;
-  business_status: string | null;
-  assigned_to: string | null;
-}
-
-interface Deal {
-  id: string;
-  title: string;
-  stage: string;
-  value: number | null;
-  progress: number | null;
-}
-
-interface Activity {
-  id: string;
-  title: string;
-  completed: boolean | null;
-  task_status: string | null;
-  assigned_to: string | null;
-  due_date: string | null;
-  employee_remarks: string | null;
-}
 
 interface Profile {
   id: string;
@@ -45,12 +49,26 @@ interface Profile {
 }
 
 export default function AdminDashboard() {
-  const { data: leads = [], isLoading: ll } = useAdminQuery<Lead>("leads");
-  const { data: deals = [], isLoading: dl } = useAdminQuery<Deal>("deals");
-  const { data: activities = [], isLoading: al } = useAdminQuery<Activity>("activities");
+  const { user } = useAuth();
+  const summary = useQuery({
+    queryKey: ["admin", "dashboard-summary", user?.id],
+    refetchInterval: 30_000,
+    queryFn: () => fetchDashboardSummaryWithFallback(),
+  });
+  const recent = useQuery({
+    queryKey: ["admin", "leads", "recent", user?.id],
+    refetchInterval: 30_000,
+    queryFn: async () => {
+      const { data, error } = await supabase.from("leads").select("id,name,status,value,business_status,assigned_to")
+        .order("created_at", { ascending: false }).order("id").limit(10);
+      if (error) throw error;
+      return data;
+    },
+  });
   const { data: profiles = [], isLoading: pl } = useAllProfiles();
 
-  if (ll || dl || al || pl) {
+  if (summary.isError || recent.isError) return <div role="alert">Could not load dashboard. <button className="underline" onClick={() => { void summary.refetch(); void recent.refetch(); }}>Retry</button></div>;
+  if (!summary.data || !recent.data || pl) {
     return (
       <div className="flex items-center justify-center h-64">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
@@ -58,25 +76,10 @@ export default function AdminDashboard() {
     );
   }
 
-  const totalPipeline = deals
-    .filter(d => !["closed_won", "closed_lost"].includes(d.stage))
-    .reduce((s, d) => s + (d.value || 0), 0);
-
-  const wonRevenue = deals
-    .filter(d => d.stage === "closed_won")
-    .reduce((s, d) => s + (d.value || 0), 0);
-
-  const noGoLeads = leads.filter(l => l.business_status === "no-go").length;
-  const doneLeads = leads.filter(l => l.business_status === "done").length;
-  const totalActivities = activities.length;
-
-  const getTaskStatus = (a: Activity) => {
-    return a.task_status || (a.completed ? "completed" : "pending");
-  };
-
-  const completedActivities = activities.filter(a => getTaskStatus(a) === "completed").length;
-  const workPercentage = totalActivities > 0 ? Math.round((completedActivities / totalActivities) * 100) : 0;
-  const assignedLeads = leads.filter(l => l.assigned_to).length;
+  const { pipeline: totalPipeline, won_revenue: wonRevenue, no_go_leads: noGoLeads,
+    done_leads: doneLeads, assigned_leads: assignedLeads, completed_tasks: completedActivities,
+    total_tasks: totalActivities, active_leads: activeLeads } = summary.data;
+  const workPercentage = totalActivities ? Math.round(completedActivities / totalActivities * 100) : 0;
 
   const getProfileName = (userId: string | null) => {
     if (!userId) return "Unassigned";
@@ -87,7 +90,7 @@ export default function AdminDashboard() {
   const businessStatusData = [
     { 
       name: "Active", 
-      value: leads.filter(l => !l.business_status || l.business_status === "active").length 
+      value: activeLeads 
     },
     { name: "No-Go", value: noGoLeads },
     { name: "Done", value: doneLeads },
@@ -95,9 +98,7 @@ export default function AdminDashboard() {
 
   const userStats = (profiles as Profile[])
     .map(p => {
-      const userActs = activities.filter(a => a.assigned_to === p.user_id);
-      const completed = userActs.filter(a => getTaskStatus(a) === "completed").length;
-      const total = userActs.length;
+      const { total, completed } = summary.data.by_employee[p.user_id] ?? { total: 0, completed: 0 };
       return {
         name: p.display_name || "Unknown",
         total,
@@ -132,12 +133,12 @@ export default function AdminDashboard() {
         />
         <StatCard 
           title="Leads Assigned" 
-          value={`${assignedLeads}/${leads.length}`} 
+          value={`${assignedLeads}/${summary.data.total_leads}`} 
           icon={Target} 
         />
         <StatCard 
           title="Open Deals" 
-          value={String(deals.filter(d => !["closed_won", "closed_lost"].includes(d.stage)).length)} 
+          value={String(summary.data.open_deals)} 
           icon={Handshake} 
         />
       </div>
@@ -169,7 +170,7 @@ export default function AdminDashboard() {
               <div className="text-center p-3 rounded-lg bg-muted/50">
                 <Target className="h-5 w-5 mx-auto mb-1 text-primary" />
                 <p className="text-lg font-bold">
-                  {leads.filter(l => !l.business_status || l.business_status === "active").length}
+                  {activeLeads}
                 </p>
                 <p className="text-xs text-muted-foreground">Active</p>
               </div>
@@ -185,24 +186,7 @@ export default function AdminDashboard() {
               </div>
             </div>
             {businessStatusData.length > 0 && (
-              <ResponsiveContainer width="100%" height={200}>
-                <PieChart>
-                  <Pie
-                    data={businessStatusData}
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={50}
-                    outerRadius={80}
-                    dataKey="value"
-                    nameKey="name"
-                  >
-                    {businessStatusData.map((_, i) => (
-                      <Cell key={i} fill={COLORS[i % COLORS.length]} />
-                    ))}
-                  </Pie>
-                  <Tooltip />
-                </PieChart>
-              </ResponsiveContainer>
+              <LeadStatusChart data={businessStatusData} />
             )}
           </CardContent>
         </Card>
@@ -237,7 +221,7 @@ export default function AdminDashboard() {
           <CardTitle className="text-base">All Leads Overview</CardTitle>
         </CardHeader>
         <CardContent className="space-y-2">
-          {leads.slice(0, 10).map(lead => (
+          {recent.data.map(lead => (
             <div
               key={lead.id}
               className="flex items-center justify-between p-3 rounded-lg bg-muted/50"
@@ -258,7 +242,7 @@ export default function AdminDashboard() {
                       : "outline"
                   }
                 >
-                  {lead.status}
+                  {formatStatusLabel(lead.status)}
                 </Badge>
                 <Badge
                   variant={
@@ -269,7 +253,7 @@ export default function AdminDashboard() {
                       : "outline"
                   }
                 >
-                  {lead.business_status || "active"}
+                  {formatStatusLabel(lead.business_status || "active")}
                 </Badge>
               </div>
             </div>

@@ -1,4 +1,8 @@
-import { useState, useEffect, useRef, useMemo, memo } from "react";
+import { getPriorityColor, type Project, type ProjectTask, type ProjectNote, type MyTaskRow, type TaskSubtask, type TaskRemark, type ITTeamMember } from "@/lib/projectTasks";
+import { useProjectRows, type ProjectDetailTable } from "@/hooks/useProjectRows";
+import { useIsAdmin } from "@/hooks/useAdmin";
+import { useConfirm } from "@/components/ConfirmDialog";
+import { lazy, useState, useEffect, useRef, useMemo, useCallback, memo } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -17,9 +21,18 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
+import { CalendarClock } from "lucide-react";
+import { crmToday } from "@/lib/followups";
+import {
+  getDueProjectSchedules,
+  getScheduleAlertStatus,
+  ProjectWorkSchedule,
+} from "@/lib/projectSchedule";
+import { useProjectSchedules } from "@/hooks/useProjectSchedules";
+import { ProjectWorkScheduleDialog } from "@/components/ProjectWorkScheduleDialog";
+import { ProjectWorkSchedulePanel } from "@/components/ProjectWorkSchedulePanel";
 import { toast } from "sonner";
-import { sendProjectCreatedEmail, sendStageCompletedEmailService, notifyTaskCompleted } from "@/services/emailService";
-import * as XLSX from 'xlsx';
+
 import { format, isBefore, isToday, isThisWeek, startOfDay, differenceInDays, eachDayOfInterval, subDays, addDays, subMonths, addMonths, isSameDay, isSameMonth, startOfMonth, endOfMonth, getDay } from "date-fns";
 import {
   Plus, Search, Loader2, Trash2, Edit, Eye, Download, X,
@@ -46,6 +59,8 @@ import {
 } from "lucide-react";
 
 // ============================================================
+const TaskDetailDialog = lazy(() => import("@/components/TaskDetailDialog"));
+const TaskCalendarView = lazy(() => import("@/components/TaskCalendarView"));
 // CONSTANTS (Same as before)
 // ============================================================
 // Project Stages only (projects.current_stage) — order: Social Media → Development → Ecommerce
@@ -88,57 +103,8 @@ const STAGE_SECTIONS = [
   { title: "Marketing & Launch", color: "text-rose-700", stages: PROJECT_STAGES.slice(21) },
 ];
 
-// ⚡ Instant Cache for Project Details (0ms load time)
-const projectDetailMemoryCache = new Map<string, any>();
-
-function getCachedProjectDetails(projectId: string) {
-  if (!projectId) return null;
-  const inMem = projectDetailMemoryCache.get(projectId);
-  if (inMem) return inMem;
-  if (typeof window !== "undefined") {
-    try {
-      const stored = localStorage.getItem(`banega_proj_detail_${projectId}`) || sessionStorage.getItem(`banega_proj_detail_${projectId}`);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        projectDetailMemoryCache.set(projectId, parsed);
-        return parsed;
-      }
-    } catch (e) {}
-  }
-  return null;
-}
-
-function saveCachedProjectDetails(projectId: string, data: any) {
-  if (!projectId) return;
-  const existing = projectDetailMemoryCache.get(projectId) || {};
-  const merged = { ...existing, ...data };
-  projectDetailMemoryCache.set(projectId, merged);
-  if (typeof window !== "undefined") {
-    try {
-      localStorage.setItem(`banega_proj_detail_${projectId}`, JSON.stringify(merged));
-    } catch (e) {}
-  }
-}
-
-// ⚡ Instant Cache for Global Projects List (0ms load time)
-let globalProjectsMemoryCache: Project[] = [];
-
-function getInitialProjects(): Project[] {
-  if (globalProjectsMemoryCache && globalProjectsMemoryCache.length > 0) return globalProjectsMemoryCache;
-  if (typeof window !== "undefined") {
-    try {
-      const stored = localStorage.getItem("banega_projects_cache") || sessionStorage.getItem("banega_projects_cache");
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          globalProjectsMemoryCache = parsed;
-          return parsed;
-        }
-      }
-    } catch (e) {}
-  }
-  return [];
-}
+const PROJECT_COLUMNS = "id, project_id, lead_id, name, brand_name, project_type, project_value, start_date, expected_launch_date, project_manager, current_stage, completion_percentage, status, priority, client_address, client_phone, client_email, image_url, product_category, products_to_launch, product_category_note, created_at, updated_at";
+const EMPTY_PROJECTS: Project[] = [];
 
 const PROJECT_STATUSES = [
   { value: "active", label: "Active", color: "#10b981" },
@@ -250,32 +216,6 @@ const SUBTASK_STATUSES = [
 // ============================================================
 // INTERFACES
 // ============================================================
-interface Project {
-  id: string;
-  project_id: string;
-  lead_id: string | null;
-  name: string;
-  brand_name: string | null;
-  project_type: string | null;
-  project_value: number | null;
-  start_date: string | null;
-  expected_launch_date: string | null;
-  project_manager: string | null;
-  current_stage: string;
-  completion_percentage: number;
-  status: string;
-  priority: string;
-  client_address: string | null;
-  client_phone: string | null;
-  client_email: string | null;
-  image_url: string | null;
-  product_category: string | null;
-  products_to_launch: number | null;
-  /** Free-text note e.g. fragrance of perfume, or custom text when category is Other */
-  product_category_note: string | null;
-  created_at: string;
-  updated_at: string;
-}
 
 interface ProjectStage {
   id: string;
@@ -288,28 +228,6 @@ interface ProjectStage {
   remarks?: string | null;
 }
 
-interface ProjectTask {
-  id: string;
-  project_id: string;
-  stage_id: string | null;
-  department_id: string | null;
-  task_name: string;
-  description: string | null;
-  department: string | null;
-  assigned_to: string | null;
-  assigned_to_email: string | null;
-  assigned_to_name: string | null;
-  assigned_by: string | null;
-  priority: string;
-  status: string;
-  start_date: string | null;
-  due_date: string | null;
-  completion_date: string | null;
-  employee_remarks: string | null;
-  created_at?: string | null;
-  assigned_at?: string | null;
-  updated_at?: string | null;
-}
 
 interface Department {
   id: string;
@@ -345,7 +263,7 @@ interface Agreement {
   signed_date: string | null;
 }
 
-interface Payment {
+export interface Payment {
   id: string;
   project_id: string;
   payment_type: string;
@@ -395,60 +313,10 @@ interface Communication {
   next_followup_date: string | null;
 }
 
-interface ProjectNote {
-  id: string;
-  project_id: string;
-  note_type: string;
-  title: string | null;
-  content: string;
-  created_by: string | null;
-  created_by_email: string | null;
-  created_at: string;
-  updated_at: string;
-}
 
-interface ITTeamMember {
-  id: string;
-  name: string;
-  email: string;
-  role: string | null;
-  active: boolean;
-}
 
-interface TaskSubtask {
-  id: string;
-  task_id: string;
-  title: string;
-  tag: string | null;
-  status: string;
-  assigned_to_email: string | null;
-  assigned_to_name: string | null;
-  note: string | null;
-  created_at: string;
-  updated_at?: string | null;
-}
 
-interface TaskRemark {
-  id: string;
-  task_id: string;
-  remark: string;
-  created_by_email: string | null;
-  created_by_name: string | null;
-  created_at: string;
-}
 
-interface MyTaskRow extends ProjectTask {
-  projects: {
-    name: string;
-    project_id: string;
-    brand_name: string | null;
-    client_phone: string | null;
-    client_email: string | null;
-    client_address: string | null;
-    current_stage: string | null;
-    status: string | null;
-  } | null;
-}
 
 interface InternalMessage {
   id: string;
@@ -533,15 +401,6 @@ function formatCurrency(amount: number) {
   }).format(amount);
 }
 
-function getPriorityColor(priority: string) {
-  const colors: Record<string, string> = {
-    urgent: "text-red-600 bg-red-100 border-red-200",
-    high: "text-orange-600 bg-orange-100 border-orange-200",
-    medium: "text-blue-600 bg-blue-100 border-blue-200",
-    low: "text-gray-600 bg-gray-100 border-gray-200"
-  };
-  return colors[priority] || colors.medium;
-}
 
 function getProjectPriorityMeta(priority: string) {
   return PROJECT_PRIORITIES.find(p => p.value === priority) || PROJECT_PRIORITIES[1];
@@ -613,6 +472,7 @@ async function sendStageCompletedEmail(project: Project, stageLabel: string, com
   }
   const remark = (comment || "").trim();
   try {
+    const { sendStageCompletedEmailService } = await import("@/services/emailService");
     const res = await sendStageCompletedEmailService({
       to,
       clientName: project.name,
@@ -803,7 +663,7 @@ function SubtaskTagBadge({ tag }: { tag: string | null }) {
 }
 
 // ── Project Card ──────────────────────────────────────────────
-const ProjectCard = memo(function ProjectCard({ project, onClick, onImageUpload, uploading, lastNote, lastAssignee, stageProgress, hasOnboardingEmailSent }: { 
+const ProjectCard = memo(function ProjectCard({ project, onClick, onImageUpload, uploading, lastNote, lastAssignee, stageProgress, hasOnboardingEmailSent, workSchedule, onScheduleClick }: { 
   project: Project; 
   onClick: () => void;
   onImageUpload?: (projectId: string, file: File) => Promise<void>;
@@ -812,10 +672,11 @@ const ProjectCard = memo(function ProjectCard({ project, onClick, onImageUpload,
   lastAssignee?: { name: string | null; email: string | null; taskName?: string | null; assignedAt?: string | null; status?: string | null } | null;
   stageProgress?: number;
   hasOnboardingEmailSent?: boolean;
+  workSchedule?: ProjectWorkSchedule | null;
+  onScheduleClick?: (e: React.MouseEvent, project: Project) => void;
 }) {
   const progress = typeof stageProgress === "number" ? stageProgress : (project.completion_percentage || 0);
   const typeIcon = PROJECT_TYPES.find(t => t.value === project.project_type)?.icon || "";
-  const [isHovering, setIsHovering] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const lastNotePreview = (() => {
@@ -873,8 +734,6 @@ const ProjectCard = memo(function ProjectCard({ project, onClick, onImageUpload,
     <div 
       className="border rounded-lg p-3 sm:p-4 hover:shadow-md transition-all cursor-pointer hover:border-primary/50 relative group"
       onClick={onClick}
-      onMouseEnter={() => setIsHovering(true)}
-      onMouseLeave={() => setIsHovering(false)}
     >
       <div className="flex flex-col sm:flex-row items-start justify-between gap-3">
         <div className="flex items-start gap-3 flex-1 min-w-0">
@@ -884,6 +743,7 @@ const ProjectCard = memo(function ProjectCard({ project, onClick, onImageUpload,
           >
             {project.image_url ? (
               <img
+                loading="lazy" decoding="async"
                 src={project.image_url}
                 alt={project.name}
                 className="h-full w-full object-cover"
@@ -896,7 +756,6 @@ const ProjectCard = memo(function ProjectCard({ project, onClick, onImageUpload,
               )
             )}
             
-            {(isHovering || !project.image_url) && (
               <div className="absolute inset-0 bg-black/50 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
                 {uploading ? (
                   <Loader2 className="h-5 w-5 animate-spin text-white" />
@@ -907,7 +766,6 @@ const ProjectCard = memo(function ProjectCard({ project, onClick, onImageUpload,
                   </div>
                 )}
               </div>
-            )}
             
             <input
               ref={fileInputRef}
@@ -1008,6 +866,62 @@ const ProjectCard = memo(function ProjectCard({ project, onClick, onImageUpload,
               <p className="text-xs text-muted-foreground mt-1">
                 Launch {format(new Date(project.expected_launch_date), "dd MMM yyyy")}
               </p>
+            )}
+            {workSchedule ? (
+              <div className="flex items-center sm:justify-end gap-1.5 mt-1 flex-wrap">
+                <Badge
+                  variant={
+                    !workSchedule.workEnabled
+                      ? "secondary"
+                      : getScheduleAlertStatus(workSchedule, crmToday(), project.status) === "overdue"
+                      ? "destructive"
+                      : getScheduleAlertStatus(workSchedule, crmToday(), project.status) === "due_today"
+                      ? "default"
+                      : "outline"
+                  }
+                  className="text-[10px] px-1.5 py-0"
+                >
+                  {!workSchedule.workEnabled
+                    ? "Work: No"
+                    : getScheduleAlertStatus(workSchedule, crmToday(), project.status) === "overdue"
+                    ? `End Passed (${workSchedule.endDate})`
+                    : getScheduleAlertStatus(workSchedule, crmToday(), project.status) === "due_today"
+                    ? "Ends Today"
+                    : `Work: ${workSchedule.startDate || "?"} → ${workSchedule.endDate || "?"}`}
+                </Badge>
+                {onScheduleClick && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-5 px-1.5 text-[10px]"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onScheduleClick(e, project);
+                    }}
+                  >
+                    Edit
+                  </Button>
+                )}
+              </div>
+            ) : (
+              onScheduleClick && (
+                <div className="mt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-5 px-1.5 text-[10px] text-muted-foreground"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onScheduleClick(e, project);
+                    }}
+                  >
+                    <CalendarClock className="h-3 w-3 mr-1" />
+                    Schedule Work
+                  </Button>
+                </div>
+              )
             )}
           </div>
           <ChevronRight className="h-5 w-5 text-muted-foreground shrink-0" />
@@ -2027,683 +1941,17 @@ function NoteCard({ note, onEdit, onDelete }: {
 }
 
 // ============================================================
-// TASK DETAIL DIALOG COMPONENT
-// ============================================================
-interface TaskDetailDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  task: MyTaskRow | null;
-  itTeam: ITTeamMember[];
-  subtasks: TaskSubtask[];
-  remarks: TaskRemark[];
-  projectNote: ProjectNote | null;
-  currentUserEmail: string;
-  onStatusChange: (taskId: string, status: string) => void;
-  onAssign: (taskId: string, email: string, name: string) => void;
-  onAddSubtask: (taskId: string, title: string, tag: string, assigneeEmail: string | null) => void;
-  onToggleSubtask: (subtaskId: string, taskId: string, currentStatus: string) => void;
-  onDeleteSubtask: (subtaskId: string, taskId: string) => void;
-  onUpdateSubtaskNote?: (subtaskId: string, taskId: string, note: string) => void;
-  onAddRemark: (taskId: string, remark: string) => void;
-  onDeleteTask: (taskId: string) => void;
-  onSaveProjectNote: (projectId: string, content: string) => void;
-  onFetchSubtasks: (taskId: string) => void;
-  onFetchRemarks: (taskId: string) => void;
-  subtasksLoading: boolean;
-  remarksLoading: boolean;
-  savingRemark: boolean;
-  projectNoteLoading: boolean;
-}
-
-function TaskDetailDialog({
-  open,
-  onOpenChange,
-  task,
-  itTeam,
-  subtasks,
-  remarks,
-  projectNote,
-  currentUserEmail,
-  onStatusChange,
-  onAssign,
-  onAddSubtask,
-  onToggleSubtask,
-  onDeleteSubtask,
-  onUpdateSubtaskNote,
-  onAddRemark,
-  onDeleteTask,
-  onSaveProjectNote,
-  onFetchSubtasks,
-  onFetchRemarks,
-  subtasksLoading,
-  remarksLoading,
-  savingRemark,
-  projectNoteLoading,
-}: TaskDetailDialogProps) {
-  const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
-  const [newSubtaskTag, setNewSubtaskTag] = useState("");
-  const [newSubtaskAssignee, setNewSubtaskAssignee] = useState("");
-  const [newRemark, setNewRemark] = useState("");
-  const [editingProjectNote, setEditingProjectNote] = useState(false);
-  const [projectNoteContent, setProjectNoteContent] = useState(projectNote?.content || "");
-  const [showRemarksHistory, setShowRemarksHistory] = useState(true);
-  const [showSubtasks, setShowSubtasks] = useState(true);
-  const [editingSubtaskNoteId, setEditingSubtaskNoteId] = useState<string | null>(null);
-  const [subtaskNoteDraft, setSubtaskNoteDraft] = useState("");
-
-  useEffect(() => {
-    if (task) {
-      setProjectNoteContent(projectNote?.content || "");
-      setEditingProjectNote(false);
-      setNewRemark("");
-      setNewSubtaskTitle("");
-      setNewSubtaskTag("");
-      setNewSubtaskAssignee("");
-    }
-  }, [task, projectNote]);
-
-  if (!task) return null;
-
-  const isOverdue = task.due_date && 
-    isBefore(new Date(task.due_date), startOfDay(new Date())) && 
-    task.status !== "completed";
-
-  const priorityColors: Record<string, string> = {
-    urgent: "bg-red-100 text-red-700 border-red-200",
-    high: "bg-orange-100 text-orange-700 border-orange-200",
-    medium: "bg-blue-100 text-blue-700 border-blue-200",
-    low: "bg-gray-100 text-gray-700 border-gray-200"
-  };
-
-  const statusColors: Record<string, string> = {
-    not_started: "bg-gray-100 text-gray-700 border-gray-200",
-    in_progress: "bg-blue-100 text-blue-700 border-blue-200",
-    review: "bg-yellow-100 text-yellow-700 border-yellow-200",
-    completed: "bg-green-100 text-green-700 border-green-200",
-    blocked: "bg-red-100 text-red-700 border-red-200"
-  };
-
-  const statusOptions = [
-    { value: "not_started", label: "Not Started" },
-    { value: "in_progress", label: "In Progress" },
-    { value: "review", label: "Review" },
-    { value: "completed", label: "Completed" },
-    { value: "blocked", label: "Blocked" }
-  ];
-
-  const subtaskTags = [
-    "Design", "Content", "Approval", "Follow-up", "Review",
-    "Blocked", "Urgent", "Research", "Client Input", "Other"
-  ];
-
-  const completedSubtasks = subtasks.filter(s => s.status === "completed").length;
-
-  const handleAddSubtask = () => {
-    if (!newSubtaskTitle.trim()) {
-      toast.error("Please enter subtask title");
-      return;
-    }
-    onAddSubtask(
-      task.id,
-      newSubtaskTitle.trim(),
-      newSubtaskTag,
-      (newSubtaskAssignee && newSubtaskAssignee !== "unassigned") ? newSubtaskAssignee : null
-    );
-    setNewSubtaskTitle("");
-    setNewSubtaskTag("");
-    setNewSubtaskAssignee("");
-  };
-
-  const handleAddRemark = () => {
-    if (!newRemark.trim()) {
-      toast.error("Please enter your update");
-      return;
-    }
-    onAddRemark(task.id, newRemark.trim());
-    setNewRemark("");
-  };
-
-  const handleSaveProjectNote = () => {
-    if (!projectNoteContent.trim()) {
-      toast.error("Please enter project update");
-      return;
-    }
-    onSaveProjectNote(task.project_id, projectNoteContent.trim());
-    setEditingProjectNote(false);
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-4xl max-h-[90vh] h-[90vh] flex flex-col p-0 gap-0 overflow-hidden">
-        <DialogHeader className="px-6 py-4 border-b shrink-0">
-          <div className="flex items-start justify-between">
-            <div className="flex-1 min-w-0">
-              <DialogTitle className="text-xl font-bold flex items-center gap-3 flex-wrap">
-                {task.task_name}
-                <Badge 
-                  variant="outline" 
-                  className={`${priorityColors[task.priority] || priorityColors.medium} text-xs`}
-                >
-                  {task.priority?.toUpperCase() || "MEDIUM"}
-                </Badge>
-                {isOverdue && (
-                  <Badge variant="destructive" className="text-xs animate-pulse">
-                    ⚠️ OVERDUE
-                  </Badge>
-                )}
-              </DialogTitle>
-              <div className="text-sm text-muted-foreground mt-1 flex items-center gap-2 flex-wrap">
-                <span>{task.projects?.name}</span>
-                {task.projects?.brand_name && <span>• {task.projects.brand_name}</span>}
-                {(task.assigned_at || task.created_at) && (
-                  <span className="inline-flex items-center gap-1">
-                    • <ClockIcon className="h-3 w-3" />
-                    Assigned: {format(new Date(task.assigned_at || task.created_at!), "dd MMM yyyy, hh:mm a")}
-                  </span>
-                )}
-              </div>
-            </div>
-            <Button 
-              variant="ghost" 
-              size="icon" 
-              className="shrink-0 text-destructive hover:bg-destructive/10"
-              onClick={() => {
-                if (confirm("Are you sure you want to delete this task?")) {
-                  onDeleteTask(task.id);
-                  onOpenChange(false);
-                }
-              }}
-            >
-              <Trash2 className="h-4 w-4" />
-            </Button>
-          </div>
-        </DialogHeader>
-
-        <div className="flex-1 overflow-y-auto px-6 py-4 min-h-0">
-          <div className="space-y-6">
-            {/* Task Details Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="space-y-2">
-                <Label className="text-xs text-muted-foreground">Status</Label>
-                <Select 
-                  value={task.status} 
-                  onValueChange={(v) => onStatusChange(task.id, v)}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {statusOptions.map(opt => (
-                      <SelectItem key={opt.value} value={opt.value}>
-                        <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${statusColors[opt.value]}`}>
-                          {opt.label}
-                        </span>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <Label className="text-xs text-muted-foreground flex items-center gap-1">
-                  <UserCog className="h-3 w-3" /> Assign To
-                </Label>
-                <Select 
-                  value={task.assigned_to_email || "unassigned"} 
-                  onValueChange={(v) => {
-                    const member = itTeam.find(m => m.email === v);
-                    if (member) {
-                      onAssign(task.id, member.email, member.name);
-                    }
-                  }}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue placeholder="Unassigned" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {itTeam.map(member => (
-                      <SelectItem key={member.id} value={member.email}>
-                        {member.name} ({member.email})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <Label className="text-xs text-muted-foreground flex items-center gap-1">
-                  <CalendarIcon className="h-3 w-3" /> Due Date
-                </Label>
-                <div className="flex items-center gap-2">
-                  <span className={`text-sm font-medium ${isOverdue ? "text-red-600" : ""}`}>
-                    {task.due_date ? format(new Date(task.due_date), "dd MMM yyyy") : "No due date"}
-                  </span>
-                  {task.due_date && task.status !== "completed" && (
-                    <Badge variant="outline" className="text-xs">
-                      {differenceInDays(new Date(task.due_date), new Date())} days left
-                    </Badge>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Description */}
-            {task.description && (
-              <div className="space-y-2">
-                <Label className="text-xs text-muted-foreground">Description</Label>
-                <div className="p-3 bg-muted/50 rounded-lg">
-                  <p className="text-sm whitespace-pre-wrap">{task.description}</p>
-                </div>
-              </div>
-            )}
-
-            {/* Client Details */}
-            {task.projects && (
-              <div className="space-y-2">
-                <Label className="text-xs text-muted-foreground flex items-center gap-2">
-                  <Building2 className="h-4 w-4" />
-                  Client Details
-                </Label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-blue-50/50 rounded-lg border border-blue-100">
-                  <div className="flex items-center gap-2">
-                    <UserCheck className="h-4 w-4 text-blue-500" />
-                    <div>
-                      <p className="text-xs text-muted-foreground">Client</p>
-                      <p className="text-sm font-medium">{task.projects.name}</p>
-                    </div>
-                  </div>
-                  {task.projects.client_phone && (
-                    <div className="flex items-center gap-2">
-                      <PhoneCall className="h-4 w-4 text-blue-500" />
-                      <div>
-                        <p className="text-xs text-muted-foreground">Phone</p>
-                        <p className="text-sm font-medium">{task.projects.client_phone}</p>
-                      </div>
-                    </div>
-                  )}
-                  {task.projects.client_email && (
-                    <div className="flex items-center gap-2">
-                      <Mail className="h-4 w-4 text-blue-500" />
-                      <div>
-                        <p className="text-xs text-muted-foreground">Email</p>
-                        <p className="text-sm font-medium">{task.projects.client_email}</p>
-                      </div>
-                    </div>
-                  )}
-                  {task.projects.client_address && (
-                    <div className="flex items-center gap-2 col-span-full">
-                      <MapPin className="h-4 w-4 text-blue-500" />
-                      <div>
-                        <p className="text-xs text-muted-foreground">Address</p>
-                        <p className="text-sm font-medium">{task.projects.client_address}</p>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            <Separator />
-
-            {/* Project Note / Update Section */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <Label className="text-xs text-muted-foreground flex items-center gap-2">
-                  <StickyNote className="h-4 w-4" />
-                  Project Update (visible to whole team)
-                </Label>
-                {!editingProjectNote && (
-                  <Button 
-                    variant="ghost" 
-                    size="sm" 
-                    className="h-7 text-xs"
-                    onClick={() => setEditingProjectNote(true)}
-                  >
-                    <Edit className="h-3 w-3 mr-1" />
-                    Edit
-                  </Button>
-                )}
-              </div>
-              
-              {projectNoteLoading ? (
-                <div className="flex justify-center py-4">
-                  <Loader2 className="h-5 w-5 animate-spin" />
-                </div>
-              ) : editingProjectNote ? (
-                <div className="space-y-2">
-                  <Textarea
-                    value={projectNoteContent}
-                    onChange={(e) => setProjectNoteContent(e.target.value)}
-                    rows={3}
-                    placeholder="What's happening in this project? Share updates with the team..."
-                    className="text-sm"
-                  />
-                  <div className="flex gap-2">
-                    <Button size="sm" onClick={handleSaveProjectNote}>
-                      <Save className="h-3 w-3 mr-1" />
-                      Save
-                    </Button>
-                    <Button 
-                      size="sm" 
-                      variant="outline" 
-                      onClick={() => {
-                        setEditingProjectNote(false);
-                        setProjectNoteContent(projectNote?.content || "");
-                      }}
-                    >
-                      Cancel
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <div className="p-3 bg-blue-50/50 rounded-lg border border-blue-100">
-                  <p className="text-sm whitespace-pre-wrap">
-                    {projectNote?.content || "No project update yet. Click Edit to add one."}
-                  </p>
-                  {projectNote?.updated_at && (
-                    <p className="text-xs text-muted-foreground mt-2">
-                      Last updated: {format(new Date(projectNote.updated_at), "dd MMM yyyy, hh:mm a")}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <Separator />
-
-            {/* Subtasks Section */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <button 
-                    onClick={() => setShowSubtasks(!showSubtasks)}
-                    className="flex items-center gap-2 hover:opacity-70"
-                  >
-                    <Label className="text-xs text-muted-foreground flex items-center gap-2 cursor-pointer">
-                      <ListChecks className="h-4 w-4" />
-                      Subtasks
-                    </Label>
-                    <Badge variant="outline" className="text-xs">
-                      {completedSubtasks}/{subtasks.length}
-                    </Badge>
-                    <ChevronDown className={`h-4 w-4 transition-transform ${showSubtasks ? "rotate-180" : ""}`} />
-                  </button>
-                </div>
-                <Button 
-                  variant="ghost" 
-                  size="sm" 
-                  className="h-7 text-xs"
-                  onClick={() => onFetchSubtasks(task.id)}
-                >
-                  <RefreshCw className="h-3 w-3 mr-1" />
-                  Refresh
-                </Button>
-              </div>
-
-              {showSubtasks && (
-                <>
-                  {subtasksLoading ? (
-                    <div className="flex justify-center py-4">
-                      <Loader2 className="h-5 w-5 animate-spin" />
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {subtasks.map((subtask) => (
-                        <div 
-                          key={subtask.id} 
-                          className="border rounded-lg p-2 hover:bg-muted/30 transition-colors space-y-2"
-                        >
-                          <div className="flex items-center gap-3">
-                            <input
-                              type="checkbox"
-                              checked={subtask.status === "completed"}
-                              onChange={() => onToggleSubtask(subtask.id, task.id, subtask.status)}
-                              className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary cursor-pointer shrink-0"
-                            />
-                            <span className={`text-sm flex-1 ${subtask.status === "completed" ? "line-through text-muted-foreground" : ""}`}>
-                              {subtask.title}
-                            </span>
-                            {subtask.tag && (
-                              <Badge variant="outline" className="text-xs bg-violet-50 border-violet-200 text-violet-700">
-                                {subtask.tag}
-                              </Badge>
-                            )}
-                            {subtask.assigned_to_name && (
-                              <span className="text-xs text-indigo-600 flex items-center gap-1">
-                                <UserCheck className="h-3 w-3" />
-                                {subtask.assigned_to_name}
-                              </span>
-                            )}
-                            {subtask.created_at && (
-                              <span className="text-[10px] text-muted-foreground whitespace-nowrap">
-                                {format(new Date(subtask.created_at), "dd MMM, hh:mm a")}
-                              </span>
-                            )}
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-6 w-6"
-                              title="Add / edit note"
-                              onClick={() => {
-                                setEditingSubtaskNoteId(editingSubtaskNoteId === subtask.id ? null : subtask.id);
-                                setSubtaskNoteDraft(subtask.note || "");
-                              }}
-                            >
-                              <StickyNote className="h-3 w-3 text-amber-600" />
-                            </Button>
-                            <Button 
-                              variant="ghost" 
-                              size="icon" 
-                              className="h-6 w-6 text-destructive hover:bg-destructive/10"
-                              onClick={() => onDeleteSubtask(subtask.id, task.id)}
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </Button>
-                          </div>
-                          {subtask.note && editingSubtaskNoteId !== subtask.id && (
-                            <div className="ml-7 text-xs bg-amber-50 border border-amber-100 rounded-md p-2 text-amber-900 whitespace-pre-wrap">
-                              <span className="font-medium">📝 Note: </span>{subtask.note}
-                            </div>
-                          )}
-                          {editingSubtaskNoteId === subtask.id && (
-                            <div className="ml-7 space-y-2">
-                              <Textarea
-                                value={subtaskNoteDraft}
-                                onChange={(e) => setSubtaskNoteDraft(e.target.value)}
-                                rows={3}
-                                placeholder="Write the history / note for this subtask..."
-                                className="text-sm"
-                              />
-                              <div className="flex gap-2">
-                                <Button
-                                  size="sm"
-                                  className="h-7 text-xs"
-                                  onClick={() => {
-                                    onUpdateSubtaskNote?.(subtask.id, task.id, subtaskNoteDraft.trim());
-                                    setEditingSubtaskNoteId(null);
-                                    setSubtaskNoteDraft("");
-                                  }}
-                                >
-                                  <Save className="h-3 w-3 mr-1" /> Save Note
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-7 text-xs"
-                                  onClick={() => {
-                                    setEditingSubtaskNoteId(null);
-                                    setSubtaskNoteDraft("");
-                                  }}
-                                >
-                                  Cancel
-                                </Button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                      {subtasks.length === 0 && (
-                        <p className="text-sm text-muted-foreground text-center py-4">
-                          No subtasks yet. Break down this task below.
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Add Subtask Form */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-2">
-                    <Input
-                      value={newSubtaskTitle}
-                      onChange={(e) => setNewSubtaskTitle(e.target.value)}
-                      placeholder="Subtask title..."
-                      className="text-sm"
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") handleAddSubtask();
-                      }}
-                    />
-                    <Select value={newSubtaskTag} onValueChange={setNewSubtaskTag}>
-                      <SelectTrigger className="text-sm">
-                        <SelectValue placeholder="Tag" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {subtaskTags.map(tag => (
-                          <SelectItem key={tag} value={tag}>{tag}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <div className="flex gap-2">
-                      <Select value={newSubtaskAssignee || "unassigned"} onValueChange={setNewSubtaskAssignee}>
-                        <SelectTrigger className="text-sm flex-1">
-                          <SelectValue placeholder="Assign" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="unassigned">Unassigned</SelectItem>
-                          {itTeam.map(member => (
-                            <SelectItem key={member.id} value={member.email}>
-                              {member.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <Button size="sm" onClick={handleAddSubtask} className="shrink-0">
-                        <Plus className="h-3 w-3" />
-                      </Button>
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
-
-            <Separator />
-
-            {/* Remarks / History Section */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <button 
-                  onClick={() => setShowRemarksHistory(!showRemarksHistory)}
-                  className="flex items-center gap-2 hover:opacity-70"
-                >
-                  <Label className="text-xs text-muted-foreground flex items-center gap-2 cursor-pointer">
-                    <History className="h-4 w-4" />
-                    Update History
-                  </Label>
-                  <Badge variant="outline" className="text-xs">
-                    {remarks.length}
-                  </Badge>
-                  <ChevronDown className={`h-4 w-4 transition-transform ${showRemarksHistory ? "rotate-180" : ""}`} />
-                </button>
-                <Button 
-                  variant="ghost" 
-                  size="sm" 
-                  className="h-7 text-xs"
-                  onClick={() => onFetchRemarks(task.id)}
-                >
-                  <RefreshCw className="h-3 w-3 mr-1" />
-                  Refresh
-                </Button>
-              </div>
-
-              {showRemarksHistory && (
-                <>
-                  {remarksLoading ? (
-                    <div className="flex justify-center py-4">
-                      <Loader2 className="h-5 w-5 animate-spin" />
-                    </div>
-                  ) : (
-                    <div className="space-y-3 max-h-64 overflow-y-auto">
-                      {remarks.map((remark) => (
-                        <div 
-                          key={remark.id} 
-                          className="p-3 bg-muted/30 rounded-lg border border-muted"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <p className="text-sm whitespace-pre-wrap flex-1">{remark.remark}</p>
-                            {remark.created_by_email === currentUserEmail && (
-                              <Badge variant="outline" className="text-xs shrink-0">You</Badge>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-3 mt-2 text-xs text-muted-foreground">
-                            <span className="flex items-center gap-1">
-                              <UserCheck className="h-3 w-3" />
-                              {remark.created_by_name || remark.created_by_email || "Unknown"}
-                            </span>
-                            <span className="flex items-center gap-1">
-                              <ClockIcon className="h-3 w-3" />
-                              {format(new Date(remark.created_at), "dd MMM yyyy, hh:mm a")}
-                            </span>
-                          </div>
-                        </div>
-                      ))}
-                      {remarks.length === 0 && (
-                        <p className="text-sm text-muted-foreground text-center py-4">
-                          No updates yet. Add your first update below.
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Add Remark Form */}
-                  <div className="space-y-2 mt-3">
-                    <Textarea
-                      value={newRemark}
-                      onChange={(e) => setNewRemark(e.target.value)}
-                      rows={2}
-                      placeholder="Add your update/remark... (e.g., Sample sent, waiting for approval)"
-                      className="text-sm"
-                    />
-                    <Button 
-                      onClick={handleAddRemark} 
-                      disabled={savingRemark || !newRemark.trim()}
-                      className="w-full sm:w-auto"
-                    >
-                      {savingRemark ? (
-                        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                      ) : (
-                        <Send className="h-4 w-4 mr-2" />
-                      )}
-                      Add Update
-                    </Button>
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-// ============================================================
 // TASK ASSIGNMENT PAGE COMPONENT
 // ============================================================
 function TaskAssignmentPage({ 
-  itTeam, 
+  allTasks, isLoading, itTeam, 
   user,
   onTaskClick 
 }: { 
+  allTasks: MyTaskRow[];
+  isLoading: boolean;
   itTeam: ITTeamMember[]; 
-  user: any;
+  user: import("@supabase/supabase-js").User;
   onTaskClick?: (task: MyTaskRow) => void;
 }) {
   const queryClient = useQueryClient();
@@ -2712,33 +1960,6 @@ function TaskAssignmentPage({
   const [statusFilter, setStatusFilter] = useState("all");
   const [priorityFilter, setPriorityFilter] = useState("all");
   const [projectFilter, setProjectFilter] = useState("all");
-
-  // Fetch all tasks
-  const { data: allTasks = [], isLoading } = useQuery({
-    queryKey: ["all_tasks"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("project_tasks")
-        .select(`
-          *,
-          projects (
-            name,
-            project_id,
-            brand_name,
-            client_phone,
-            client_email,
-            client_address,
-            current_stage,
-            status,
-            image_url
-          )
-        `)
-        .order("due_date", { ascending: true, nullsLast: true });
-
-      if (error) throw error;
-      return data as unknown as MyTaskRow[];
-    },
-  });
 
   // Get unique projects for filter
   const projects = Array.from(
@@ -2765,24 +1986,27 @@ function TaskAssignmentPage({
     });
 
   // Get task counts per team member
-  const memberTaskCounts = itTeam.map(member => ({
-    ...member,
-    total: allTasks.filter(t => t.assigned_to_email === member.email).length,
-    completed: allTasks.filter(t => t.assigned_to_email === member.email && t.status === "completed").length,
-    overdue: allTasks.filter(t => 
-      t.assigned_to_email === member.email && 
-      t.due_date && 
-      isBefore(new Date(t.due_date), startOfDay(new Date())) && 
-      t.status !== "completed"
-    ).length,
-  }));
+  const todayStart = startOfDay(new Date()).getTime();
+  const memberTaskCounts = useMemo(() => {
+    const counts = new Map<string, { total: number; completed: number; overdue: number }>();
+    for (const task of allTasks) {
+      const email = task.assigned_to_email;
+      if (!email) continue;
+      const row = counts.get(email) ?? { total: 0, completed: 0, overdue: 0 };
+      row.total++;
+      if (task.status === "completed") row.completed++;
+      else if (task.due_date && new Date(task.due_date).getTime() < todayStart) row.overdue++;
+      counts.set(email, row);
+    }
+    return itTeam.map(member => ({ ...member, ...(counts.get(member.email) ?? { total: 0, completed: 0, overdue: 0 }) }));
+  }, [allTasks, itTeam, todayStart]);
 
   const selectedMemberData = itTeam.find(m => m.email === selectedMember);
 
   // Update assignment
   const assignTask = async (taskId: string, email: string, name: string) => {
     try {
-      const payload: Record<string, any> = {
+      const payload = {
         assigned_to_email: email || null,
         assigned_to_name: name || null,
         assigned_at: email ? new Date().toISOString() : null,
@@ -3203,610 +2427,31 @@ function TaskAssignmentPage({
 }
 
 // ============================================================
-// TASK CALENDAR VIEW COMPONENT (Fixed + Add Task support)
-// ============================================================
-function TaskCalendarView({ 
-  tasks, 
-  onTaskClick,
-  itTeam = [],
-  projects = [],
-  onAddTask,
-  onUpdateDueDate,
-}: { 
-  tasks: MyTaskRow[]; 
-  onTaskClick?: (task: MyTaskRow) => void;
-  itTeam?: ITTeamMember[];
-  projects?: Project[];
-  onAddTask?: (data: {
-    task_name: string;
-    due_date: string;
-    priority: string;
-    assigned_to_email?: string | null;
-    assigned_to_name?: string | null;
-    project_id?: string;
-    description?: string;
-  }) => Promise<void> | void;
-  onUpdateDueDate?: (taskId: string, dueDate: string) => Promise<void> | void;
-}) {
-  const [currentMonth, setCurrentMonth] = useState(new Date());
-  const [selectedDate, setSelectedDate] = useState<Date | null>(() => startOfDay(new Date()));
-  const [selectedClientId, setSelectedClientId] = useState<string>("all");
-  const [addTaskOpen, setAddTaskOpen] = useState(false);
-  const [newTaskName, setNewTaskName] = useState("");
-  const [newTaskPriority, setNewTaskPriority] = useState("medium");
-  const [newTaskAssignee, setNewTaskAssignee] = useState("unassigned");
-  const [newTaskProjectId, setNewTaskProjectId] = useState("");
-  const [newTaskDescription, setNewTaskDescription] = useState("");
-  const [adding, setAdding] = useState(false);
-  const [editingDueDateId, setEditingDueDateId] = useState<string | null>(null);
-  const [dueDateDraft, setDueDateDraft] = useState("");
-  const [savingDueDate, setSavingDueDate] = useState(false);
-  const dayClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Per-project calendar: selected project ke tasks hi dikhenge
-  const filteredCalendarTasks = selectedClientId === "all"
-    ? tasks
-    : tasks.filter(t => t.project_id === selectedClientId);
-
-  // Task counts per project (for separate calendar cards)
-  const projectCalendarList = (() => {
-    const map = new Map<string, {
-      id: string;
-      name: string;
-      brand: string | null;
-      total: number;
-      overdue: number;
-      completed: number;
-    }>();
-    projects.forEach(p => {
-      map.set(p.id, {
-        id: p.id,
-        name: p.name,
-        brand: p.brand_name,
-        total: 0,
-        overdue: 0,
-        completed: 0,
-      });
-    });
-    tasks.forEach(t => {
-      if (!t.project_id) return;
-      if (!map.has(t.project_id)) {
-        map.set(t.project_id, {
-          id: t.project_id,
-          name: t.projects?.name || "Unknown Project",
-          brand: t.projects?.brand_name || null,
-          total: 0,
-          overdue: 0,
-          completed: 0,
-        });
-      }
-      const row = map.get(t.project_id)!;
-      row.total += 1;
-      if (t.status === "completed") row.completed += 1;
-      if (
-        t.due_date &&
-        isBefore(new Date(t.due_date), startOfDay(new Date())) &&
-        t.status !== "completed"
-      ) {
-        row.overdue += 1;
-      }
-    });
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  })();
-
-  const selectedProjectMeta = selectedClientId === "all"
-    ? null
-    : projectCalendarList.find(p => p.id === selectedClientId) || null;
-
-  const clientOptions = projectCalendarList.map(p => ({
-    id: p.id,
-    name: p.name + (p.brand ? ` (${p.brand})` : ""),
-  }));
-
-  const handleDaySingleClick = (day: Date) => {
-    if (dayClickTimerRef.current) {
-      clearTimeout(dayClickTimerRef.current);
-      dayClickTimerRef.current = null;
-    }
-    // Delay so double-click can cancel single-click action
-    dayClickTimerRef.current = setTimeout(() => {
-      dayClickTimerRef.current = null;
-      setSelectedDate(startOfDay(day));
-      setCurrentMonth(day);
-      setNewTaskName("");
-      setNewTaskPriority("medium");
-      setNewTaskAssignee("unassigned");
-      setNewTaskProjectId(selectedClientId !== "all" ? selectedClientId : (projects[0]?.id || ""));
-      setNewTaskDescription("");
-      setAddTaskOpen(true);
-    }, 250);
-  };
-
-  const handleDayDoubleClick = (day: Date) => {
-    if (dayClickTimerRef.current) {
-      clearTimeout(dayClickTimerRef.current);
-      dayClickTimerRef.current = null;
-    }
-    setSelectedDate(startOfDay(day));
-    setCurrentMonth(day);
-    setAddTaskOpen(false);
-  };
-
-  const startEditDueDate = (task: MyTaskRow, day?: Date) => {
-    if (day) {
-      setSelectedDate(startOfDay(day));
-      setCurrentMonth(day);
-    } else if (task.due_date) {
-      const d = startOfDay(new Date(task.due_date));
-      setSelectedDate(d);
-      setCurrentMonth(d);
-    }
-    setEditingDueDateId(task.id);
-    setDueDateDraft(task.due_date ? format(new Date(task.due_date), "yyyy-MM-dd") : "");
-  };
-
-  const saveDueDate = async (taskId: string) => {
-    if (!dueDateDraft || !onUpdateDueDate) {
-      toast.error("Please select a due date");
-      return;
-    }
-    setSavingDueDate(true);
-    try {
-      await onUpdateDueDate(taskId, dueDateDraft);
-      setEditingDueDateId(null);
-      setDueDateDraft("");
-      const next = startOfDay(new Date(dueDateDraft));
-      setSelectedDate(next);
-      setCurrentMonth(next);
-      toast.success(`Due date → ${format(next, "dd MMM yyyy")} ✓`);
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to update due date");
-    } finally {
-      setSavingDueDate(false);
-    }
-  };
-
-  const monthStart = startOfMonth(currentMonth);
-  const monthEnd = endOfMonth(currentMonth);
-  const days = eachDayOfInterval({ start: startOfDay(monthStart), end: startOfDay(monthEnd) });
-  const firstDayOfMonth = getDay(monthStart);
-  const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-  const getTasksForDay = (date: Date) =>
-    filteredCalendarTasks.filter(t => t.due_date && isSameDay(new Date(t.due_date), date));
-
-  const selectedDateTasks = selectedDate ? getTasksForDay(selectedDate) : [];
-
-  const previousMonth = () => setCurrentMonth(subMonths(currentMonth, 1));
-  const nextMonth = () => setCurrentMonth(addMonths(currentMonth, 1));
-  const goToToday = () => {
-    setCurrentMonth(new Date());
-    setSelectedDate(new Date());
-  };
-
-  const openAddTask = () => {
-    if (!selectedDate) {
-      toast.error("Please select a date first");
-      return;
-    }
-    setNewTaskName("");
-    setNewTaskPriority("medium");
-    setNewTaskAssignee("unassigned");
-    setNewTaskProjectId(selectedClientId !== "all" ? selectedClientId : (projects[0]?.id || ""));
-    setNewTaskDescription("");
-    setAddTaskOpen(true);
-  };
-
-  const handleAddTask = async () => {
-    if (!newTaskName.trim()) {
-      toast.error("Task name is required");
-      return;
-    }
-    if (!selectedDate) return;
-    if (!newTaskProjectId) {
-      toast.error("Please select a project");
-      return;
-    }
-
-    setAdding(true);
-    try {
-      const member = itTeam.find(m => m.email === newTaskAssignee);
-      await onAddTask?.({
-        task_name: newTaskName.trim(),
-        due_date: format(selectedDate, "yyyy-MM-dd"),
-        priority: newTaskPriority,
-        assigned_to_email: (newTaskAssignee && newTaskAssignee !== "unassigned") ? newTaskAssignee : null,
-        assigned_to_name: member?.name || null,
-        project_id: newTaskProjectId,
-        description: newTaskDescription.trim() || undefined,
-      });
-      setAddTaskOpen(false);
-      toast.success("Task added from calendar");
-    } catch (e: any) {
-      toast.error(e?.message || "Failed to add task");
-    } finally {
-      setAdding(false);
-    }
-  };
-
-  return (
-    <div className="space-y-4">
-      {/* Project filter — dropdown */}
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="flex items-center gap-2 min-w-[260px] flex-1">
-          <FolderKanban className="h-4 w-4 text-primary shrink-0" />
-          <Label className="text-sm whitespace-nowrap">Project</Label>
-          <Select
-            value={selectedClientId}
-            onValueChange={(v) => {
-              setSelectedClientId(v);
-              if (v !== "all") setNewTaskProjectId(v);
-            }}
-          >
-            <SelectTrigger className="w-full max-w-md h-9">
-              <SelectValue placeholder="Select project" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All Projects ({tasks.length} tasks)</SelectItem>
-              {projectCalendarList.map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  {p.name}
-                  {p.brand ? ` (${p.brand})` : ""} — {p.total} tasks
-                  {p.overdue > 0 ? ` · ${p.overdue} overdue` : ""}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        {selectedProjectMeta && (
-          <Badge variant="outline" className="text-xs">
-            Showing: {selectedProjectMeta.name}
-            {selectedProjectMeta.brand ? ` (${selectedProjectMeta.brand})` : ""} — {selectedProjectMeta.total} tasks
-          </Badge>
-        )}
-      </div>
-
-      {/* Month nav + legend */}
-      <div className="flex items-center justify-between flex-wrap gap-3">
-        <div className="flex items-center gap-3">
-          <Button variant="outline" size="sm" onClick={previousMonth}>
-            <ChevronRight className="h-4 w-4 rotate-180" />
-          </Button>
-          <h2 className="text-xl font-bold min-w-[180px] text-center">
-            {format(currentMonth, "MMMM yyyy")}
-          </h2>
-          <Button variant="outline" size="sm" onClick={nextMonth}>
-            <ChevronRight className="h-4 w-4" />
-          </Button>
-          <Button variant="outline" size="sm" onClick={goToToday}>Today</Button>
-        </div>
-
-        <div className="flex items-center gap-3 text-sm flex-wrap">
-          <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-full bg-red-500" /> Overdue</span>
-          <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-full bg-yellow-500" /> Today</span>
-          <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-full bg-blue-500" /> This Week</span>
-          <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-full bg-green-500" /> Later</span>
-        </div>
-      </div>
-
-      <div className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-sm text-muted-foreground">
-        Select a project to filter tasks. Single click a date = Add Task · Double click a date = Open day · Double click a task = Open details
-      </div>
-
-      <Card>
-        <CardContent className="p-4">
-          <div className="grid grid-cols-7 gap-1">
-            {dayNames.map(d => (
-              <div key={d} className="text-center text-sm font-medium text-muted-foreground py-2">{d}</div>
-            ))}
-            {Array.from({ length: firstDayOfMonth }).map((_, i) => (
-              <div key={`empty-${i}`} className="h-28 bg-muted/20 rounded-lg" />
-            ))}
-            {days.map(day => {
-              const dayTasks = getTasksForDay(day);
-              const isCurrentDay = isToday(day);
-              const isSelected = selectedDate && isSameDay(day, selectedDate);
-              const hasOverdue = dayTasks.some(t =>
-                t.due_date && isBefore(new Date(t.due_date), startOfDay(new Date())) && t.status !== "completed"
-              );
-
-              let bg = "bg-background";
-              if (hasOverdue) bg = "bg-red-50 border-red-200";
-              else if (isCurrentDay && dayTasks.length) bg = "bg-yellow-50 border-yellow-200";
-              else if (dayTasks.length) bg = "bg-green-50 border-green-200";
-
-              return (
-                <div
-                  key={day.toISOString()}
-                  className={`h-28 p-1 border rounded-lg cursor-pointer hover:shadow-md transition-all ${bg} ${
-                    isSelected ? "ring-2 ring-primary" : ""
-                  } ${isCurrentDay ? "ring-2 ring-primary/40" : ""}`}
-                  onClick={() => handleDaySingleClick(day)}
-                  onDoubleClick={(e) => {
-                    e.preventDefault();
-                    handleDayDoubleClick(day);
-                  }}
-                  title="Single click: Add Task · Double click: Open day"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className={`text-sm font-medium ${isCurrentDay ? "text-primary" : ""}`}>
-                      {format(day, "d")}
-                    </span>
-                    {dayTasks.length > 0 && (
-                      <Badge variant="outline" className="text-[10px] px-1.5">{dayTasks.length}</Badge>
-                    )}
-                  </div>
-                  <div className="mt-1 space-y-0.5 overflow-y-auto max-h-16">
-                    {dayTasks.slice(0, 3).map(task => {
-                      const overdue = task.due_date &&
-                        isBefore(new Date(task.due_date), startOfDay(new Date())) &&
-                        task.status !== "completed";
-                      return (
-                        <div
-                          key={task.id}
-                          className="text-[10px] truncate px-1 py-0.5 rounded cursor-pointer hover:ring-1 hover:ring-primary flex items-center gap-0.5"
-                          style={{
-                            backgroundColor: overdue ? "#fecaca" :
-                              task.priority === "urgent" ? "#fca5a5" :
-                              task.priority === "high" ? "#fdba74" :
-                              task.priority === "medium" ? "#93c5fd" : "#d1d5db"
-                          }}
-                          onClick={e => {
-                            e.stopPropagation();
-                            // Single click task → edit due date
-                            startEditDueDate(task, day);
-                          }}
-                          onDoubleClick={e => {
-                            e.stopPropagation();
-                            e.preventDefault();
-                            // Double click task → open task detail
-                            setSelectedDate(startOfDay(day));
-                            onTaskClick?.(task);
-                          }}
-                          title="Single click: Edit due date · Double click: Open task"
-                        >
-                          <Edit className="h-2.5 w-2.5 shrink-0 opacity-70" />
-                          <span className="truncate">{task.task_name}</span>
-                        </div>
-                      );
-                    })}
-                    {dayTasks.length > 3 && (
-                      <div className="text-[10px] text-muted-foreground text-center">
-                        +{dayTasks.length - 3} more
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Selected Date Panel */}
-      {selectedDate && (
-        <Card>
-          <CardHeader className="pb-3">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <CardTitle className="text-lg flex items-center gap-2">
-                <CalendarIcon className="h-5 w-5" />
-                Tasks for {format(selectedDate, "dd MMM yyyy")}
-                <Badge variant="outline">{selectedDateTasks.length}</Badge>
-              </CardTitle>
-              <Button size="sm" onClick={openAddTask}>
-                <Plus className="h-4 w-4 mr-1" /> Add Task
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent>
-            {selectedDateTasks.length === 0 ? (
-              <p className="text-sm text-muted-foreground text-center py-6">
-                No tasks on this date. Click “Add Task”.
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {selectedDateTasks.map(task => {
-                  const isOverdue = task.due_date &&
-                    isBefore(new Date(task.due_date), startOfDay(new Date())) &&
-                    task.status !== "completed";
-                  const isEditingDue = editingDueDateId === task.id;
-                  return (
-                    <div
-                      key={task.id}
-                      className="border rounded-lg hover:bg-muted/30 overflow-hidden"
-                    >
-                      <div className="flex items-center justify-between gap-3 p-3">
-                        <div
-                          className="flex-1 min-w-0 cursor-pointer"
-                          onClick={() => onTaskClick?.(task)}
-                        >
-                          <p className="font-medium">{task.task_name}</p>
-                          <p className="text-sm text-muted-foreground">{task.projects?.name}</p>
-                        </div>
-                        <div className="flex items-center gap-2 flex-wrap shrink-0">
-                          {task.assigned_to_name && (
-                            <span className="text-xs text-indigo-600 flex items-center gap-1">
-                              <UserCheck className="h-3 w-3" /> {task.assigned_to_name}
-                            </span>
-                          )}
-                          <Badge variant="outline" className={`text-xs ${getPriorityColor(task.priority)}`}>
-                            {task.priority?.toUpperCase() || "MEDIUM"}
-                          </Badge>
-                          {isOverdue && <Badge variant="destructive" className="text-xs">Overdue</Badge>}
-                          <Button
-                            size="sm"
-                            variant={isEditingDue ? "default" : "outline"}
-                            className="h-8 text-xs border-primary text-primary"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (isEditingDue) {
-                                setEditingDueDateId(null);
-                                setDueDateDraft("");
-                              } else {
-                                startEditDueDate(task);
-                              }
-                            }}
-                            title="Edit due date"
-                          >
-                            <Edit className="h-3 w-3 mr-1" />
-                            Edit Due Date
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-8 text-xs"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onTaskClick?.(task);
-                            }}
-                            title="Task detail"
-                          >
-                            <Eye className="h-3 w-3" />
-                          </Button>
-                        </div>
-                      </div>
-                      {isEditingDue && (
-                        <div
-                          className="px-3 pb-3 pt-0 border-t bg-primary/5"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div className="flex flex-wrap items-end gap-2 pt-3">
-                            <div className="grid gap-1">
-                              <Label className="text-xs font-medium">New Due Date *</Label>
-                              <Input
-                                type="date"
-                                value={dueDateDraft}
-                                onChange={(e) => setDueDateDraft(e.target.value)}
-                                className="h-9 w-44 text-sm"
-                                autoFocus
-                              />
-                            </div>
-                            <Button
-                              size="sm"
-                              className="h-9"
-                              disabled={savingDueDate || !dueDateDraft}
-                              onClick={() => saveDueDate(task.id)}
-                            >
-                              {savingDueDate ? (
-                                <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />
-                              ) : (
-                                <Save className="h-3.5 w-3.5 mr-1" />
-                              )}
-                              Save Due Date
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-9"
-                              onClick={() => {
-                                setEditingDueDateId(null);
-                                setDueDateDraft("");
-                              }}
-                            >
-                              Cancel
-                            </Button>
-                          </div>
-                          <p className="text-[11px] text-muted-foreground mt-2">
-                            Pick a new date and click <strong>Save Due Date</strong>. The task will move to that date.
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Add Task Dialog */}
-      <Dialog open={addTaskOpen} onOpenChange={setAddTaskOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Plus className="h-5 w-5 text-primary" />
-              Add Task — {selectedDate && format(selectedDate, "dd MMM yyyy")}
-            </DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div className="grid gap-2">
-              <Label>Task Name *</Label>
-              <Input
-                value={newTaskName}
-                onChange={e => setNewTaskName(e.target.value)}
-                placeholder="Task ka naam..."
-                onKeyDown={e => e.key === "Enter" && handleAddTask()}
-              />
-            </div>
-            <div className="grid gap-2">
-              <Label>Project *</Label>
-              <Select value={newTaskProjectId} onValueChange={setNewTaskProjectId}>
-                <SelectTrigger><SelectValue placeholder="Select project" /></SelectTrigger>
-                <SelectContent>
-                  {projects.map(p => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.name} {p.brand_name ? `(${p.brand_name})` : ""}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="grid gap-2">
-                <Label>Priority</Label>
-                <Select value={newTaskPriority} onValueChange={setNewTaskPriority}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="low">🟢 Low</SelectItem>
-                    <SelectItem value="medium">🟡 Medium</SelectItem>
-                    <SelectItem value="high">🟠 High</SelectItem>
-                    <SelectItem value="urgent">🔴 Urgent</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="grid gap-2">
-                <Label>Assign To</Label>
-                <Select value={newTaskAssignee} onValueChange={setNewTaskAssignee}>
-                  <SelectTrigger><SelectValue placeholder="Unassigned" /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="unassigned">Unassigned</SelectItem>
-                    {itTeam.map(m => (
-                      <SelectItem key={m.id} value={m.email}>{m.name}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-            <div className="grid gap-2">
-              <Label>Description (optional)</Label>
-              <Textarea
-                rows={2}
-                value={newTaskDescription}
-                onChange={e => setNewTaskDescription(e.target.value)}
-                placeholder="Extra details..."
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setAddTaskOpen(false)}>Cancel</Button>
-            <Button onClick={handleAddTask} disabled={adding || !newTaskName.trim() || !newTaskProjectId}>
-              {adding ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Plus className="h-4 w-4 mr-1" />}
-              Add Task
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </div>
-  );
-}
-
-// ============================================================
 // MAIN COMPONENT - Updated with new tabs
 // ============================================================
+function useProjectFilters() {
+  const [search, setSearch] = useState("");
+  const [filterStatus, setFilterStatus] = useState("all");
+  const [filterStage, setFilterStage] = useState("all");
+  const [filterPriority, setFilterPriority] = useState("all");
+  const [sortBy, setSortBy] = useState<"newest" | "date_asc" | "date_desc" | "priority">("newest");
+  const [page, setPage] = useState(0);
+  useEffect(() => setPage(0), [search, filterStatus, filterStage, filterPriority, sortBy, setPage]);
+  return { search, setSearch, filterStatus, setFilterStatus, filterStage, setFilterStage, filterPriority, setFilterPriority, sortBy, setSortBy, page, setPage };
+}
+
 export default function Projects() {
+  const { projectId } = useParams();
+  const [params] = useSearchParams();
+  const id = projectId || params.get("id") || params.get("projectId");
+  const filters = useProjectFilters();
+  return <ProjectWorkspace key={id ?? "dashboard"} activeProjectId={id} filters={filters} />;
+}
+
+function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: string | null; filters: ReturnType<typeof useProjectFilters> }) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
+  const confirmAction = useConfirm();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const excelInputRef = useRef<HTMLInputElement>(null);
   const noteImageInputRef = useRef<HTMLInputElement>(null);
@@ -3814,34 +2459,67 @@ export default function Projects() {
   const editProjectImageInputRef = useRef<HTMLInputElement>(null);
 
   // ── Top-level page switcher ──
-  const [mainView, setMainView] = useState<"projects" | "my_tasks" | "chat" | "task_calendar" | "task_assignment">("projects");
+  const [mainView, setMainView] = useState<"projects" | "my_tasks" | "chat" | "task_calendar" | "task_assignment" | "schedule">(() => {
+    if (typeof window !== "undefined") {
+      const view = new URLSearchParams(window.location.search).get("view");
+      if (view === "schedule") return "schedule";
+    }
+    return "projects";
+  });
+  const { data: { schedules: workSchedules, projectStatusById: workScheduleStatusById, projects: scheduleProjects } } = useProjectSchedules();
+  const [scheduleDialogOpen, setScheduleDialogOpen] = useState(false);
+  const [scheduleDialogProject, setScheduleDialogProject] = useState<{ id?: string; name?: string; brand_name?: string | null } | null>(null);
+  const [scheduleDialogInitial, setScheduleDialogInitial] = useState<ProjectWorkSchedule | null>(null);
   
   // ── States ──────────────────────────────────────────────────
   const navigate = useNavigate();
-  const { projectId: routeProjectId, tabName: routeTabName } = useParams<{ projectId?: string; tabName?: string }>();
+  const { tabName: routeTabName } = useParams();
   const [searchParams] = useSearchParams();
 
+  useEffect(() => {
+    if (searchParams.get("view") === "schedule") {
+      setMainView("schedule");
+    }
+  }, [searchParams]);
+
+  const scheduleByProjectId = useMemo(() => {
+    const map: Record<string, ProjectWorkSchedule> = {};
+    for (const s of workSchedules) {
+      map[s.projectId] = s;
+    }
+    return map;
+  }, [workSchedules]);
+
+  const dueWorkSchedulesCount = useMemo(
+    () => getDueProjectSchedules(workSchedules, crmToday(), workScheduleStatusById).length,
+    [workSchedules, workScheduleStatusById]
+  );
+
   // Project ID from route params (:projectId) or query string (?id=... / ?projectId=...)
-  const activeProjectId = routeProjectId || searchParams.get("id") || searchParams.get("projectId") || null;
   const activeTabFromUrl = routeTabName || searchParams.get("tab") || (searchParams.get("task") ? "tasks" : null);
 
-  const [search, setSearch] = useState("");
-  const [filterStatus, setFilterStatus] = useState("all");
-  const [filterStage, setFilterStage] = useState("all");
-  const [filterPriority, setFilterPriority] = useState("all");
-  const [sortBy, setSortBy] = useState<"newest" | "date_asc" | "date_desc" | "priority">("newest");
-  const [viewMode, setViewMode] = useState<"dashboard" | "detail">(() => {
-    return activeProjectId ? "detail" : "dashboard";
+  const { search, setSearch, filterStatus, setFilterStatus, filterStage, setFilterStage, filterPriority, setFilterPriority, sortBy, setSortBy, page, setPage } = filters;
+  const viewMode = activeProjectId ? "detail" : "dashboard";
+  const activeTab = activeTabFromUrl || "overview";
+  const selectedKey = ["project", activeProjectId];
+  const projectQuery = useQuery({
+    queryKey: selectedKey,
+    enabled: !!activeProjectId,
+    initialData: () => queryClient.getQueryData<Project[]>(["projects"])?.find(
+      project => project.id === activeProjectId || project.project_id === activeProjectId
+    ),
+    initialDataUpdatedAt: () => queryClient.getQueryState(["projects"])?.dataUpdatedAt,
+    queryFn: async ({ signal }) => {
+      const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(activeProjectId!);
+      const { data, error } = await supabase.from("projects").select(PROJECT_COLUMNS)
+        .eq(uuid ? "id" : "project_id", activeProjectId!).abortSignal(signal).maybeSingle();
+      if (error) throw error;
+      return data as Project | null;
+    },
   });
-  const [selectedProject, setSelectedProject] = useState<Project | null>(() => {
-    if (!activeProjectId) return null;
-    const cached = getCachedProjectDetails(activeProjectId);
-    if (cached?.project) return cached.project;
-    const all = getInitialProjects();
-    const match = all.find((p) => p.id === activeProjectId || p.project_id === activeProjectId);
-    return match || null;
-  });
-  const [activeTab, setActiveTab] = useState("overview");
+  const selectedProject = projectQuery.data;
+  const setSelectedProject = (update: Project | ((current: Project | null) => Project | null)) =>
+    queryClient.setQueryData<Project | null>(selectedKey, update);
   const [taskAssigneeFilter, setTaskAssigneeFilter] = useState("all");
   const [taskViewMode, setTaskViewMode] = useState<"list" | "dashboard">("list");
   
@@ -3880,48 +2558,29 @@ export default function Projects() {
     note: "",
   });
   
-  // Data states (instantly hydrated if activeProjectId is set)
-  const [departments, setDepartments] = useState<Department[]>(() => {
-    if (!activeProjectId) return [];
-    return getCachedProjectDetails(activeProjectId)?.departments || [];
-  });
+  const detailId = mainView === "projects" ? selectedProject?.id : undefined;
+  const tasksQuery = useProjectRows("project_tasks", detailId, ["overview", "tasks", "departments"].includes(activeTab));
+  const departmentsQuery = useProjectRows("project_departments", detailId, activeTab === "departments" || taskDialogOpen);
+  const stagesQuery = useProjectRows("project_stages", detailId, true);
+  const paymentsQuery = useProjectRows("payments", detailId, ["overview", "payments"].includes(activeTab));
+  const manufacturingQuery = useProjectRows("manufacturing_tracker", detailId, activeTab === "manufacturing" || manufacturingDialogOpen);
+  const documentsQuery = useProjectRows("project_documents", detailId, activeTab === "documents" || documentDialogOpen);
+  const communicationsQuery = useProjectRows("client_communications", detailId, activeTab === "communication");
+  const notesQuery = useProjectRows("project_notes", detailId, ["overview", "stages", "documents", "notes", "content_calendar"].includes(activeTab) || noteDialogOpen);
+  const projectTasks = tasksQuery.data ?? [];
+  const departments = departmentsQuery.data ?? [];
+  const projectStages = stagesQuery.data ?? [];
+  const payments = paymentsQuery.data ?? [];
+  const manufacturing = manufacturingQuery.data ?? [];
+  const documents = documentsQuery.data ?? [];
+  const communications = communicationsQuery.data ?? [];
+  const notes = notesQuery.data ?? [];
+  const detailQueries = [tasksQuery, departmentsQuery, stagesQuery, paymentsQuery, manufacturingQuery, documentsQuery, communicationsQuery, notesQuery];
+  const failedDetails = detailQueries.filter(query => query.isEnabled && query.isError);
   const [selectedDepartment, setSelectedDepartment] = useState<Department | null>(null);
   const [departmentDialogOpen, setDepartmentDialogOpen] = useState(false);
   const [editingDepartment, setEditingDepartment] = useState<Department | null>(null);
-  const [projectStages, setProjectStages] = useState<ProjectStage[]>(() => {
-    if (!activeProjectId) return [];
-    return getCachedProjectDetails(activeProjectId)?.stages || [];
-  });
-  const [projectTasks, setProjectTasks] = useState<ProjectTask[]>(() => {
-    if (!activeProjectId) return [];
-    return getCachedProjectDetails(activeProjectId)?.tasks || [];
-  });
-  const [agreements, setAgreements] = useState<Agreement[]>(() => {
-    if (!activeProjectId) return [];
-    return getCachedProjectDetails(activeProjectId)?.agreements || [];
-  });
-  const [payments, setPayments] = useState<Payment[]>(() => {
-    if (!activeProjectId) return [];
-    return getCachedProjectDetails(activeProjectId)?.payments || [];
-  });
-  const [manufacturing, setManufacturing] = useState<Manufacturing[]>(() => {
-    if (!activeProjectId) return [];
-    return getCachedProjectDetails(activeProjectId)?.manufacturing || [];
-  });
-  const [documents, setDocuments] = useState<Document[]>(() => {
-    if (!activeProjectId) return [];
-    return getCachedProjectDetails(activeProjectId)?.documents || [];
-  });
-  const [communications, setCommunications] = useState<Communication[]>(() => {
-    if (!activeProjectId) return [];
-    return getCachedProjectDetails(activeProjectId)?.communications || [];
-  });
-  const [notes, setNotes] = useState<ProjectNote[]>(() => {
-    if (!activeProjectId) return [];
-    return getCachedProjectDetails(activeProjectId)?.notes || [];
-  });
   const [docNoteContent, setDocNoteContent] = useState("");
-  const [loadingDetail, setLoadingDetail] = useState(false);
 
 
   // ── Social Content Calendar ──
@@ -3954,50 +2613,29 @@ export default function Projects() {
         ...m,
         name: displayPersonName(m.name, m.email) || m.name,
       }));
-      if (typeof window !== "undefined") {
-        try {
-          localStorage.setItem("banega_it_team_members", JSON.stringify(formatted));
-        } catch (e) {}
-      }
       return formatted;
     },
     staleTime: 10 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
-    refetchOnMount: false,
     refetchOnWindowFocus: false,
     retry: 1,
-    initialData: () => {
-      if (typeof window !== "undefined") {
-        try {
-          const cached = localStorage.getItem("banega_it_team_members");
-          if (cached) return JSON.parse(cached);
-        } catch (e) {}
-      }
-      return undefined;
-    },
   });
 
   // ── Current user's role ──
   const currentTeamMember = itTeam.find(m => m.email === user?.email);
-  const isAdmin =
-    (user as any)?.role === "admin" ||
-    (user as any)?.is_admin === true ||
-    currentTeamMember?.role === "Admin" ||
-    currentTeamMember?.role === "Super Admin" ||
-    currentTeamMember?.role?.toLowerCase() === "admin" ||
-    currentTeamMember?.role?.toLowerCase() === "owner" ||
-    currentTeamMember?.role?.toLowerCase() === "super admin";
+  const { data: isAdmin } = useIsAdmin();
 
   const BRAND_ADMIN_NAME = "Mayank Sir";
   const displayUserName = isAdmin
     ? (currentTeamMember?.name && currentTeamMember.name.toLowerCase() !== "admin"
         ? currentTeamMember.name
         : BRAND_ADMIN_NAME)
-    : ((user as any)?.name || currentTeamMember?.name || user?.email || "");
+    : (user?.user_metadata?.full_name || currentTeamMember?.name || user?.email || "");
 
   // ── Departments Lookup ──
   const { data: departmentOptions = [] } = useQuery({
     queryKey: ["departments_lookup"],
+    enabled: departmentDialogOpen,
     staleTime: 15 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
     refetchOnWindowFocus: false,
@@ -4045,7 +2683,7 @@ export default function Projects() {
 
   const { data: myTasks = [], isLoading: myTasksLoading } = useQuery({
     queryKey: ["my_tasks", user?.email],
-    enabled: !!user?.email && (mainView === "my_tasks" || mainView === "task_calendar"),
+    enabled: !!user?.email && (mainView === "my_tasks" || (!isAdmin && mainView === "task_calendar")),
     staleTime: 2 * 60 * 1000,
     gcTime: 10 * 60 * 1000,
     refetchOnWindowFocus: false,
@@ -4067,10 +2705,38 @@ export default function Projects() {
     },
   });
 
-  // ── All Tasks for Calendar and Assignment ──
+  // Keep the assignment list and its detail dialog on the same result set.
+  const { data: assignmentTasks = [], isLoading: assignmentLoading } = useQuery({
+    queryKey: ["all_tasks"],
+    enabled: !!isAdmin && mainView === "task_assignment",
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("project_tasks")
+        .select(`
+          *,
+          projects (
+            name,
+            project_id,
+            brand_name,
+            client_phone,
+            client_email,
+            client_address,
+            current_stage,
+            status,
+            image_url
+          )
+        `)
+        .order("due_date", { ascending: true, nullsFirst: false });
+
+      if (error) throw error;
+      return data as unknown as MyTaskRow[];
+    },
+  });
+
+  // ── Calendar tasks ──
   const { data: allTasks = [] } = useQuery({
     queryKey: ["all_tasks_for_views"],
-    enabled: mainView === "task_calendar" || mainView === "task_assignment",
+    enabled: !!isAdmin && mainView === "task_calendar",
     staleTime: 2 * 60 * 1000,
     refetchOnWindowFocus: false,
     queryFn: async () => {
@@ -4094,7 +2760,7 @@ export default function Projects() {
           )
         `)
         .neq("status", "completed")
-        .order("due_date", { ascending: true, nullsLast: true })
+        .order("due_date", { ascending: true, nullsFirst: false })
         .limit(1500);
 
       if (error) throw error;
@@ -4102,7 +2768,6 @@ export default function Projects() {
     },
   });
 
-  const assignedProjectIds = new Set(myTasks.map(t => t.project_id));
   const MY_TASK_PRIORITY_ORDER: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
 
   const myTaskClients = Array.from(
@@ -4160,21 +2825,23 @@ export default function Projects() {
 
   const updateMyTaskStatus = async (taskId: string, status: string) => {
     try {
-      const payload: Record<string, any> = { status };
-      if (status === "completed") payload.completion_date = new Date().toISOString();
+      const payload = {
+        status,
+        ...(status === "completed" ? { completion_date: new Date().toISOString() } : {}),
+      };
       const { error } = await supabase.from("project_tasks").update(payload).eq("id", taskId);
       if (error) throw error;
       toast.success("Task updated");
       if (status === "completed") {
-        notifyTaskCompleted({
+        import("@/services/emailService").then(({ notifyTaskCompleted }) => notifyTaskCompleted({
           taskId,
           explicitRemark: (newRemarkDraft[taskId] || "").trim() || undefined,
-          completedByName: displayPersonName((user as any)?.name || currentTeamMember?.name, user?.email),
-        }).then((res) => {
+          completedByName: displayPersonName(user?.user_metadata?.full_name || currentTeamMember?.name, user?.email),
+        })).then((res) => {
           if (res?.success) {
             toast.success("Completion email delivered from team@banegabrand.com");
           }
-        });
+        }).catch(() => toast.error("Could not send completion email"));
       }
       queryClient.invalidateQueries({ queryKey: ["my_tasks", user?.email] });
       queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
@@ -4209,7 +2876,7 @@ export default function Projects() {
         task_id: taskId,
         remark: text,
         created_by_email: user?.email || null,
-        created_by_name: displayPersonName((user as any)?.name || currentTeamMember?.name, user?.email) || null,
+        created_by_name: displayPersonName(user?.user_metadata?.full_name || currentTeamMember?.name, user?.email) || null,
       });
       if (insertError) throw insertError;
 
@@ -4258,7 +2925,7 @@ export default function Projects() {
         tag: draft.tag || null,
         status: "not_started",
         assigned_to_email: user?.email || null,
-        assigned_to_name: (user as any)?.name || user?.email || null,
+        assigned_to_name: user?.user_metadata?.full_name || user?.email || null,
       });
       if (error) throw error;
       setNewSubtaskDraft(prev => ({ ...prev, [taskId]: { title: "", tag: "" } }));
@@ -4329,7 +2996,7 @@ export default function Projects() {
       tag: tag || null,
       status: "not_started",
       assigned_to_email: user?.email || null,
-      assigned_to_name: (user as any)?.name || user?.email || null,
+      assigned_to_name: user?.user_metadata?.full_name || user?.email || null,
       note: null,
       created_at: new Date().toISOString(),
     };
@@ -4344,7 +3011,7 @@ export default function Projects() {
         tag: tag || null,
         status: "not_started",
         assigned_to_email: user?.email || null,
-        assigned_to_name: (user as any)?.name || user?.email || null,
+        assigned_to_name: user?.user_metadata?.full_name || user?.email || null,
       }).select().single();
       if (error) throw error;
       setProjectTaskSubtasks((prev) => ({
@@ -4471,7 +3138,6 @@ export default function Projects() {
 
   // ── TASK DETAIL DIALOG FUNCTIONS ──
   const fetchDialogSubtasks = async (taskId: string) => {
-    if (dialogSubtasks[taskId]) return;
     setDialogSubtasksLoading(prev => ({ ...prev, [taskId]: true }));
     try {
       const { data, error } = await supabase
@@ -4489,7 +3155,6 @@ export default function Projects() {
   };
 
   const fetchDialogRemarks = async (taskId: string) => {
-    if (dialogRemarks[taskId]) return;
     setDialogRemarksLoading(prev => ({ ...prev, [taskId]: true }));
     try {
       const { data, error } = await supabase
@@ -4507,7 +3172,6 @@ export default function Projects() {
   };
 
   const fetchDialogProjectNote = async (projectId: string) => {
-    if (dialogProjectNotes[projectId] !== undefined) return;
     setDialogProjectNotesLoading(prev => ({ ...prev, [projectId]: true }));
     try {
       const { data, error } = await supabase
@@ -4531,9 +3195,9 @@ export default function Projects() {
     setSelectedTaskId(task.id);
     setTaskDetailDialogOpen(true);
     await Promise.all([
-      fetchDialogSubtasks(task.id),
-      fetchDialogRemarks(task.id),
-      fetchDialogProjectNote(task.project_id)
+      !dialogSubtasks[task.id] && fetchDialogSubtasks(task.id),
+      !dialogRemarks[task.id] && fetchDialogRemarks(task.id),
+      dialogProjectNotes[task.project_id] === undefined && fetchDialogProjectNote(task.project_id)
     ]);
   };
 
@@ -4615,7 +3279,7 @@ export default function Projects() {
         task_id: taskId,
         remark,
         created_by_email: user?.email || null,
-        created_by_name: displayPersonName((user as any)?.name || currentTeamMember?.name, user?.email) || null,
+        created_by_name: displayPersonName(user?.user_metadata?.full_name || currentTeamMember?.name, user?.email) || null,
       });
       if (insertError) throw insertError;
       
@@ -4676,7 +3340,7 @@ export default function Projects() {
 
   const handleDialogAssign = async (taskId: string, email: string, name: string) => {
     try {
-      const payload: Record<string, any> = {
+      const payload = {
         assigned_to_email: email,
         assigned_to_name: name,
         assigned_at: new Date().toISOString(),
@@ -4714,20 +3378,22 @@ export default function Projects() {
 
   const handleDialogStatusChange = async (taskId: string, status: string) => {
     try {
-      const payload: Record<string, any> = { status };
-      if (status === "completed") payload.completion_date = new Date().toISOString();
+      const payload = {
+        status,
+        ...(status === "completed" ? { completion_date: new Date().toISOString() } : {}),
+      };
       const { error } = await supabase.from("project_tasks").update(payload).eq("id", taskId);
       if (error) throw error;
       toast.success("Status updated");
       if (status === "completed") {
-        notifyTaskCompleted({
+        import("@/services/emailService").then(({ notifyTaskCompleted }) => notifyTaskCompleted({
           taskId,
-          completedByName: displayPersonName((user as any)?.name || currentTeamMember?.name, user?.email),
-        }).then((res) => {
+          completedByName: displayPersonName(user?.user_metadata?.full_name || currentTeamMember?.name, user?.email),
+        })).then((res) => {
           if (res?.success) {
             toast.success("Completion email delivered from team@banegabrand.com");
           }
-        });
+        }).catch(() => toast.error("Could not send completion email"));
       }
       queryClient.invalidateQueries({ queryKey: ["my_tasks", user?.email] });
       queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
@@ -4758,7 +3424,7 @@ export default function Projects() {
         .eq("receiver_email", myEmail)
         .eq("is_read", false);
       if (error) throw error;
-      return data.map((d: any) => d.sender_email) as string[];
+      return data.map(row => row.sender_email);
     },
   });
 
@@ -4984,55 +3650,87 @@ export default function Projects() {
     }
   };
 
-  const { data: allProjects = getInitialProjects(), isLoading, refetch } = useQuery({
+  const { data: allProjects = EMPTY_PROJECTS, isLoading, isError: projectsFailed, refetch } = useQuery({
     queryKey: ["projects"],
-    staleTime: 10 * 60 * 1000,
-    gcTime: 60 * 60 * 1000,
-    refetchOnMount: false,
-    refetchOnWindowFocus: false,
-    initialData: () => {
-      const init = getInitialProjects();
-      return init.length > 0 ? init : undefined;
-    },
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("projects")
-        .select("id, project_id, lead_id, name, brand_name, project_type, project_value, start_date, expected_launch_date, project_manager, current_stage, completion_percentage, status, priority, client_address, client_phone, client_email, image_url, product_category, products_to_launch, product_category_note, created_at, updated_at")
-        .order("created_at", { ascending: false });
-      
+    enabled: !activeProjectId || mainView !== "projects",
+    staleTime: 60_000,
+    queryFn: async ({ signal }) => {
+      const { data, error } = await supabase.from("projects").select(PROJECT_COLUMNS)
+        .order("created_at", { ascending: false }).abortSignal(signal);
       if (error) throw error;
-      if (data) {
-        globalProjectsMemoryCache = data as Project[];
-        if (typeof window !== "undefined") {
-          try {
-            localStorage.setItem("banega_projects_cache", JSON.stringify(data));
-          } catch (e) {}
-        }
-      }
       return data as Project[];
     },
   });
 
+  const isITEmployee = !!itTeam.some((m) => (m.email || "").toLowerCase() === (user?.email || "").toLowerCase());
+
+  // Internal Projects page: every logged-in team member can open all projects
+  const projects = allProjects;
+
+  const stats = useMemo(() => ({
+    total: projects.length,
+    active: projects.filter((p: Project) => normalizeProjectStatus(p.status) === "active").length,
+    onHold: projects.filter((p: Project) => normalizeProjectStatus(p.status) === "on_hold").length,
+    cancelled: projects.filter((p: Project) => normalizeProjectStatus(p.status) === "cancelled").length,
+    completed: projects.filter((p: Project) => normalizeProjectStatus(p.status) === "completed").length,
+    refund: projects.filter((p: Project) => normalizeProjectStatus(p.status) === "refund").length,
+    totalValue: projects.reduce((sum: number, p: Project) => sum + (p.project_value || 0), 0),
+  }), [projects]);
+
+  const PROJECT_PRIORITY_RANK: Record<string, number> = { high: 0, medium: 1, low: 2 };
+
+  const filteredProjects = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return projects
+      .filter((project: Project) => {
+        const matchSearch = 
+          !q ||
+          project.name.toLowerCase().includes(q) ||
+          (project.brand_name || "").toLowerCase().includes(q) ||
+          (project.project_id || "").toLowerCase().includes(q);
+        
+        const matchStatus =
+          filterStatus === "all" || normalizeProjectStatus(project.status) === filterStatus;
+        const matchStage = filterStage === "all" || project.current_stage === filterStage;
+        const matchPriority = filterPriority === "all" || project.priority === filterPriority;
+        
+        return matchSearch && matchStatus && matchStage && matchPriority;
+      })
+      .sort((a, b) => {
+        if (sortBy === "newest") {
+          const da = a.created_at ? new Date(a.created_at).getTime() : 0;
+          const db = b.created_at ? new Date(b.created_at).getTime() : 0;
+          return db - da; // Newest first
+        }
+        if (sortBy === "priority") {
+          return (PROJECT_PRIORITY_RANK[a.priority] ?? 1) - (PROJECT_PRIORITY_RANK[b.priority] ?? 1);
+        }
+        const da = a.expected_launch_date ? new Date(a.expected_launch_date).getTime() : Infinity;
+        const db = b.expected_launch_date ? new Date(b.expected_launch_date).getTime() : Infinity;
+        return sortBy === "date_asc" ? da - db : db - da;
+      });
+  }, [projects, search, filterStatus, filterStage, filterPriority, sortBy]);
+
+  const pageSize = 24;
+  const pageCount = Math.max(1, Math.ceil(filteredProjects.length / pageSize));
+  const currentPage = Math.min(page, pageCount - 1);
+
+  const visibleProjects = useMemo(() => filteredProjects.slice(currentPage * pageSize, (currentPage + 1) * pageSize), [filteredProjects, currentPage]);
+  const cardIds = useMemo(() => visibleProjects.map(project => project.id), [visibleProjects]);
+  const emailProjectIds = selectedProject ? [selectedProject.id] : cardIds;
+
   // Latest note per project (for project list cards)
   const { data: lastNotesByProject = {} } = useQuery({
-    queryKey: ["project_last_notes"],
+    queryKey: ["project_last_notes", cardIds],
+    enabled: mainView === "projects" && viewMode === "dashboard" && cardIds.length > 0,
     staleTime: 5 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
-    refetchOnMount: false,
     refetchOnWindowFocus: false,
-    initialData: () => {
-      if (typeof window !== "undefined") {
-        try {
-          const cached = localStorage.getItem("banega_project_last_notes");
-          if (cached) return JSON.parse(cached);
-        } catch (e) {}
-      }
-      return undefined;
-    },
     queryFn: async () => {
       const { data, error } = await supabase
         .from("project_notes")
         .select("id, project_id, note_type, title, content, created_by, created_by_email, created_at, updated_at")
+        .in("project_id", cardIds)
         .not("note_type", "in", '("documentation","content_calendar","drive_links","communication","stage_comment")')
         .order("updated_at", { ascending: false })
         .limit(1000);
@@ -5060,60 +3758,45 @@ export default function Projects() {
           result[note.project_id] = note;
         }
       }
-      if (typeof window !== "undefined") {
-        try {
-          localStorage.setItem("banega_project_last_notes", JSON.stringify(result));
-        } catch (e) {}
-      }
       return result;
     },
   });
 
   // Track projects where onboarding email has been dispatched
   const { data: onboardingEmailSentProjects = new Set<string>() } = useQuery({
-    queryKey: ["onboarding_email_sent_projects"],
+    queryKey: ["onboarding_email_sent_projects", emailProjectIds],
+    enabled: mainView === "projects" && emailProjectIds.length > 0,
     staleTime: 5 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
-    refetchOnMount: false,
     refetchOnWindowFocus: false,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("project_notes")
-        .select("project_id, title")
+        .select("project_id")
+        .in("project_id", emailProjectIds)
         .ilike("title", "%Onboarding Email%");
-      if (error) {
-        console.error("Error fetching onboarding email status:", error);
-        return new Set<string>();
-      }
+      if (error) throw error;
       return new Set<string>(
         (data || [])
-          .map((row: any) => row.project_id)
+          .map(row => row.project_id)
           .filter((id): id is string => Boolean(id))
       );
     },
   });
 
   const { data: lastAssigneeByProject = {} } = useQuery({
-    queryKey: ["project_last_assignees"],
+    queryKey: ["project_last_assignees", cardIds],
+    enabled: mainView === "projects" && viewMode === "dashboard" && cardIds.length > 0,
     staleTime: 5 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
-    refetchOnMount: false,
     refetchOnWindowFocus: false,
-    initialData: () => {
-      if (typeof window !== "undefined") {
-        try {
-          const cached = localStorage.getItem("banega_project_last_assignees");
-          if (cached) return JSON.parse(cached);
-        } catch (e) {}
-      }
-      return undefined;
-    },
     queryFn: async () => {
       // Latest activity per project (updated_at / assigned_at / created_at).
       // In-progress tasks surface over older completed ones when touched more recently.
       const { data, error } = await supabase
         .from("project_tasks")
         .select("id, project_id, task_name, assigned_to_name, assigned_to_email, assigned_at, created_at, updated_at, status")
+        .in("project_id", cardIds)
         .not("assigned_to_email", "is", null)
         .neq("status", "completed")
         .order("updated_at", { ascending: false })
@@ -5180,65 +3863,9 @@ export default function Projects() {
         const { _ts, ...rest } = row;
         result[pid] = rest;
       }
-      if (typeof window !== "undefined") {
-        try {
-          localStorage.setItem("banega_project_last_assignees", JSON.stringify(result));
-        } catch (e) {}
-      }
       return result;
     },
   });
-
-
-
-  const isITEmployee = !!itTeam.some((m) => (m.email || "").toLowerCase() === (user?.email || "").toLowerCase());
-
-  // Internal Projects page: every logged-in team member can open all projects
-  const projects = allProjects;
-
-  const stats = useMemo(() => ({
-    total: projects.length,
-    active: projects.filter((p: Project) => normalizeProjectStatus(p.status) === "active").length,
-    onHold: projects.filter((p: Project) => normalizeProjectStatus(p.status) === "on_hold").length,
-    cancelled: projects.filter((p: Project) => normalizeProjectStatus(p.status) === "cancelled").length,
-    completed: projects.filter((p: Project) => normalizeProjectStatus(p.status) === "completed").length,
-    refund: projects.filter((p: Project) => normalizeProjectStatus(p.status) === "refund").length,
-    totalValue: projects.reduce((sum: number, p: Project) => sum + (p.project_value || 0), 0),
-  }), [projects]);
-
-  const PROJECT_PRIORITY_RANK: Record<string, number> = { high: 0, medium: 1, low: 2 };
-
-  const filteredProjects = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return projects
-      .filter((project: Project) => {
-        const matchSearch = 
-          !q ||
-          project.name.toLowerCase().includes(q) ||
-          (project.brand_name || "").toLowerCase().includes(q) ||
-          project.project_id.toLowerCase().includes(q);
-        
-        const matchStatus =
-          filterStatus === "all" || normalizeProjectStatus(project.status) === filterStatus;
-        const matchStage = filterStage === "all" || project.current_stage === filterStage;
-        const matchPriority = filterPriority === "all" || project.priority === filterPriority;
-        
-        return matchSearch && matchStatus && matchStage && matchPriority;
-      })
-      .sort((a, b) => {
-        if (sortBy === "newest") {
-          const da = a.created_at ? new Date(a.created_at).getTime() : 0;
-          const db = b.created_at ? new Date(b.created_at).getTime() : 0;
-          return db - da; // Newest first
-        }
-        if (sortBy === "priority") {
-          return (PROJECT_PRIORITY_RANK[a.priority] ?? 1) - (PROJECT_PRIORITY_RANK[b.priority] ?? 1);
-        }
-        const da = a.expected_launch_date ? new Date(a.expected_launch_date).getTime() : Infinity;
-        const db = b.expected_launch_date ? new Date(b.expected_launch_date).getTime() : Infinity;
-        return sortBy === "date_asc" ? da - db : db - da;
-      });
-  }, [projects, search, filterStatus, filterStage, filterPriority, sortBy]);
 
   const filteredTasks = projectTasks.filter(task => {
     if (taskAssigneeFilter === "all") return true;
@@ -5280,9 +3907,9 @@ export default function Projects() {
     });
   const lastNote = generalNotes[0] || null;
 
-  const applyNotes = (notesData: ProjectNote[] | null) => {
+  useEffect(() => {
+    const notesData = notesQuery.data;
     if (!notesData || notesData.length === 0) {
-      setNotes([]);
       setDocNoteContent("");
       setContentCalendarDays(createEmptyContentCalendar());
       setContentCalendarStartDate("");
@@ -5296,7 +3923,6 @@ export default function Projects() {
       const tb = new Date(b.updated_at || b.created_at).getTime();
       return tb - ta;
     });
-    setNotes(sorted);
     const docNote = sorted.find((n: ProjectNote) => n.note_type === "documentation");
     setDocNoteContent(docNote?.content || "");
     const calNote = sorted.find((n: ProjectNote) => n.note_type === "content_calendar");
@@ -5324,266 +3950,18 @@ export default function Projects() {
       setProjectLinksNoteId(null);
       setProjectLinks([]);
     }
-  };
+  }, [notesQuery.data]);
 
-  const fetchProjectDetails = async (projectId: string, silent = false) => {
-    if (!projectId) return;
+  const refreshSection = (projectId: string, table: ProjectDetailTable) =>
+    queryClient.invalidateQueries({ queryKey: ["project-detail", projectId, table] });
 
-    // ⚡ 1. Instantly hydrate from cache at 0ms delay
-    const cached = getCachedProjectDetails(projectId);
-    if (cached) {
-      if (cached.departments) setDepartments(cached.departments);
-      if (cached.stages) {
-        setProjectStages(cached.stages);
-        const livePct = computeStageCompletionPercent(cached.stages);
-        setSelectedProject((prev) =>
-          prev && prev.id === projectId ? { ...prev, completion_percentage: livePct } : prev
-        );
-      }
-      if (cached.tasks) setProjectTasks(cached.tasks);
-      if (cached.agreements) setAgreements(cached.agreements);
-      if (cached.payments) setPayments(cached.payments);
-      if (cached.manufacturing) setManufacturing(cached.manufacturing);
-      if (cached.documents) setDocuments(cached.documents);
-      if (cached.communications) setCommunications(cached.communications);
-      if (cached.notes) applyNotes(cached.notes);
-    }
-
-    if (!silent && !cached) {
-      setLoadingDetail(true);
-    }
-
-    try {
-      // ⚡ 2. Execute ALL 9 queries concurrently in parallel with Promise.all
-      const [
-        departmentsRes,
-        stagesRes,
-        tasksRes,
-        agreementsRes,
-        paymentsRes,
-        manufacturingRes,
-        documentsRes,
-        communicationsRes,
-        notesRes,
-      ] = await Promise.all([
-        supabase
-          .from("project_departments")
-          .select("*")
-          .eq("project_id", projectId)
-          .order("created_at"),
-        supabase
-          .from("project_stages")
-          .select("*")
-          .eq("project_id", projectId)
-          .order("stage_order"),
-        supabase
-          .from("project_tasks")
-          .select("*")
-          .eq("project_id", projectId)
-          .order("due_date"),
-        supabase
-          .from("agreements")
-          .select("*")
-          .eq("project_id", projectId),
-        supabase
-          .from("payments")
-          .select("*")
-          .eq("project_id", projectId)
-          .order("due_date"),
-        supabase
-          .from("manufacturing_tracker")
-          .select("*")
-          .eq("project_id", projectId)
-          .order("stage"),
-        supabase
-          .from("project_documents")
-          .select("*")
-          .eq("project_id", projectId)
-          .order("created_at", { ascending: false }),
-        supabase
-          .from("client_communications")
-          .select("*")
-          .eq("project_id", projectId)
-          .order("communication_date", { ascending: false }),
-        supabase
-          .from("project_notes")
-          .select("*")
-          .eq("project_id", projectId)
-          .order("created_at", { ascending: false }),
-      ]);
-
-      if (departmentsRes.data) {
-        setDepartments(departmentsRes.data);
-      } else if (!cached) {
-        setDepartments([]);
-      }
-
-      if (stagesRes.data) {
-        setProjectStages(stagesRes.data);
-        const livePct = computeStageCompletionPercent(stagesRes.data);
-        setSelectedProject((prev) =>
-          prev && prev.id === projectId ? { ...prev, completion_percentage: livePct } : prev
-        );
-        if (typeof livePct === "number") {
-          supabase
-            .from("projects")
-            .update({ completion_percentage: livePct, updated_at: new Date().toISOString() })
-            .eq("id", projectId)
-            .then(() => {
-              queryClient.setQueryData(["projects"], (oldData: any) => {
-                if (!oldData) return oldData;
-                return oldData.map((p: any) =>
-                  p.id === projectId ? { ...p, completion_percentage: livePct } : p
-                );
-              });
-            });
-        }
-      }
-
-      if (tasksRes.data) setProjectTasks(tasksRes.data);
-      if (agreementsRes.data) setAgreements(agreementsRes.data);
-      if (paymentsRes.data) setPayments(paymentsRes.data);
-      if (manufacturingRes.data) setManufacturing(manufacturingRes.data);
-      if (documentsRes.data) setDocuments(documentsRes.data);
-      if (communicationsRes.data) setCommunications(communicationsRes.data);
-      if (notesRes.data) applyNotes(notesRes.data);
-
-      saveCachedProjectDetails(projectId, {
-        departments: departmentsRes.data || [],
-        stages: stagesRes.data || [],
-        tasks: tasksRes.data || [],
-        agreements: agreementsRes.data || [],
-        payments: paymentsRes.data || [],
-        manufacturing: manufacturingRes.data || [],
-        documents: documentsRes.data || [],
-        communications: communicationsRes.data || [],
-        notes: notesRes.data || [],
-      });
-    } catch (error) {
-      console.error("Error fetching project details:", error);
-    } finally {
-      setLoadingDetail(false);
-    }
-  };
-
-  // ── Sync URL Route -> Project Detail State ──
-  useEffect(() => {
-    if (activeProjectId) {
-      if (mainView !== "projects") {
-        setMainView("projects");
-      }
-
-      // If already viewing this project, just sync tab if needed
-      if (selectedProject && (selectedProject.id === activeProjectId || selectedProject.project_id === activeProjectId)) {
-        if (viewMode !== "detail") setViewMode("detail");
-        if (activeTabFromUrl && activeTab !== activeTabFromUrl) {
-          setActiveTab(activeTabFromUrl);
-        }
-        return;
-      }
-
-      // Look up in loaded projects list or memory cache
-      const matched = projects.find(
-        (p) => p.id === activeProjectId || p.project_id === activeProjectId
-      ) || getInitialProjects().find(
-        (p) => p.id === activeProjectId || p.project_id === activeProjectId
-      );
-
-      if (matched) {
-        setSelectedProject(matched);
-        setViewMode("detail");
-        if (activeTabFromUrl) setActiveTab(activeTabFromUrl);
-        setTaskAssigneeFilter("all");
-        setSelectedDepartment(null);
-        saveCachedProjectDetails(matched.id, { project: matched });
-        fetchProjectDetails(matched.id, true);
-      } else {
-        const cached = getCachedProjectDetails(activeProjectId);
-        if (cached?.project) {
-          setSelectedProject(cached.project);
-          setViewMode("detail");
-          if (activeTabFromUrl) setActiveTab(activeTabFromUrl);
-          setTaskAssigneeFilter("all");
-          setSelectedDepartment(null);
-          fetchProjectDetails(cached.project.id, true);
-        } else {
-          // Immediately fetch directly from Supabase
-          supabase
-            .from("projects")
-            .select("id, project_id, lead_id, name, brand_name, project_type, project_value, start_date, expected_launch_date, project_manager, current_stage, completion_percentage, status, priority, client_address, client_phone, client_email, image_url, product_category, products_to_launch, product_category_note, created_at, updated_at")
-            .or(`id.eq.${activeProjectId},project_id.eq.${activeProjectId}`)
-            .maybeSingle()
-            .then(({ data, error }) => {
-              if (data && !error) {
-                const proj = data as Project;
-                setSelectedProject(proj);
-                setViewMode("detail");
-                if (activeTabFromUrl) setActiveTab(activeTabFromUrl);
-                setTaskAssigneeFilter("all");
-                setSelectedDepartment(null);
-                saveCachedProjectDetails(proj.id, { project: proj });
-                fetchProjectDetails(proj.id, true);
-              } else {
-                toast.error("Project not found");
-                navigate("/projects", { replace: true });
-              }
-            });
-        }
-      }
-    } else {
-      // URL has no project ID -> ensure dashboard view (e.g. browser back button hit)
-      if (viewMode === "detail" || selectedProject !== null) {
-        setViewMode("dashboard");
-        setSelectedProject(null);
-        setDepartments([]);
-        setSelectedDepartment(null);
-        setProjectStages([]);
-        setProjectTasks([]);
-        setAgreements([]);
-        setPayments([]);
-        setManufacturing([]);
-        setDocuments([]);
-        setCommunications([]);
-        setNotes([]);
-        setDocNoteContent("");
-      }
-    }
-  }, [activeProjectId, activeTabFromUrl, projects, isLoading]);
-
-  const handleProjectClick = (project: Project) => {
-    setSelectedProject(project);
-    setViewMode("detail");
-    setActiveTab("overview");
-    setTaskAssigneeFilter("all");
-    setSelectedDepartment(null);
-
-    // ⚡ Cache project itself for instant loads
-    saveCachedProjectDetails(project.id, { project });
-
-    // ⚡ Instant cache hydration at 0ms
-    const cached = getCachedProjectDetails(project.id);
-    if (cached) {
-      if (cached.departments) setDepartments(cached.departments);
-      if (cached.stages) setProjectStages(cached.stages);
-      if (cached.tasks) setProjectTasks(cached.tasks);
-      if (cached.agreements) setAgreements(cached.agreements);
-      if (cached.payments) setPayments(cached.payments);
-      if (cached.manufacturing) setManufacturing(cached.manufacturing);
-      if (cached.documents) setDocuments(cached.documents);
-      if (cached.communications) setCommunications(cached.communications);
-      if (cached.notes) applyNotes(cached.notes);
-    }
-
-    fetchProjectDetails(project.id, true);
-    navigate(`/projects/${project.id}`);
-  };
+  const handleProjectClick = (project: Project) => navigate(`/projects/${project.id}`);
 
   const handleBack = () => {
     navigate("/projects");
   };
 
   const handleTabChange = (newTab: string) => {
-    setActiveTab(newTab);
     if (selectedProject) {
       navigate(`/projects/${selectedProject.id}/${newTab}`, { replace: true });
     }
@@ -5879,7 +4257,7 @@ export default function Projects() {
       setStageDialogOpen(false);
       setNewStage({ stage_name: "", status: "pending" });
       if (selectedProject) {
-        fetchProjectDetails(selectedProject.id);
+        refreshSection(selectedProject.id, "project_stages");
       }
     } catch (error: any) {
       toast.error(error.message);
@@ -5888,9 +4266,11 @@ export default function Projects() {
 
   const updateStageStatus = async (stageId: string, status: string) => {
     try {
-      const payload: Record<string, any> = { status };
-      if (status === "completed") payload.completion_date = new Date().toISOString();
-      if (status === "in_progress") payload.start_date = new Date().toISOString();
+      const payload = {
+        status,
+        ...(status === "completed" ? { completion_date: new Date().toISOString() } : {}),
+        ...(status === "in_progress" ? { start_date: new Date().toISOString() } : {}),
+      };
       const { error } = await supabase
         .from("project_stages")
         .update(payload)
@@ -5900,7 +4280,7 @@ export default function Projects() {
       
       toast.success("Stage updated successfully");
       if (selectedProject) {
-        fetchProjectDetails(selectedProject.id, true);
+        refreshSection(selectedProject.id, "project_stages");
       }
     } catch (error: any) {
       toast.error(error.message);
@@ -5926,26 +4306,22 @@ export default function Projects() {
         projectStages.find((s) => s.stage_order === stageOrder);
 
       if (existing) {
-        const payload: Record<string, any> = {
+        const draftRemark = (stageCommentDrafts[stageLabel] || existing.remarks || "").trim();
+        const payload = {
           status,
           stage_name: stageLabel,
           stage_order: stageOrder,
+          ...(status === "completed" ? { completion_date: new Date().toISOString() } : {}),
+          ...(status === "in_progress" && !existing.start_date ? { start_date: new Date().toISOString() } : {}),
+          ...(draftRemark ? { remarks: draftRemark } : {}),
         };
-        if (status === "completed") payload.completion_date = new Date().toISOString();
-        if (status === "in_progress" && !existing.start_date) {
-          payload.start_date = new Date().toISOString();
-        }
-        const draftRemark = (stageCommentDrafts[stageLabel] || existing.remarks || "").trim();
-        if (draftRemark) {
-          payload.remarks = draftRemark;
-        }
         const { error } = await supabase
           .from("project_stages")
           .update(payload)
           .eq("id", existing.id);
         if (error) throw error;
         // Optimistic local update
-        setProjectStages((prev) =>
+        queryClient.setQueryData<ProjectStage[]>(["project-detail", selectedProject.id, "project_stages"], (prev = []) =>
           prev.map((s) => (s.id === existing.id ? { ...s, ...payload } : s))
         );
       } else {
@@ -5998,9 +4374,9 @@ export default function Projects() {
       setSelectedProject((prev) => prev ? { ...prev, completion_percentage: stagePercent } : prev);
 
       // Optimistic update for the global projects list so it reflects instantly without a reload
-      queryClient.setQueryData(["projects"], (oldData: any) => {
+      queryClient.setQueryData<Project[]>(["projects"], oldData => {
         if (!oldData) return oldData;
-        return oldData.map((p: any) =>
+        return oldData.map(p =>
           p.id === selectedProject.id
             ? { 
                 ...p, 
@@ -6020,7 +4396,7 @@ export default function Projects() {
         await sendStageCompletedEmail(selectedProject, stageLabel, comment);
       }
 
-      fetchProjectDetails(selectedProject.id, true);
+      refreshSection(selectedProject.id, "project_stages");
       // No need to wait for refetch() for UI to feel instant, but keep it for consistency
       refetch();
     } catch (error: any) {
@@ -6061,10 +4437,11 @@ export default function Projects() {
             created_by_email: user?.email || null,
           });
           if (noteErr) throw noteErr;
+          void refreshSection(selectedProject.id, "project_notes");
         } else if (error) {
           throw error;
         } else {
-          setProjectStages((prev) =>
+          queryClient.setQueryData<ProjectStage[]>(["project-detail", selectedProject.id, "project_stages"], (prev = []) =>
             prev.map((st) => (st.id === existing.id ? { ...st, remarks: comment } : st))
           );
         }
@@ -6081,7 +4458,7 @@ export default function Projects() {
 
       toast.success("Remark saved");
       setOpenStageComment(null);
-      fetchProjectDetails(selectedProject.id, true);
+      refreshSection(selectedProject.id, "project_stages");
     } catch (error: any) {
       toast.error(error.message || "Failed to save remark");
     } finally {
@@ -6110,7 +4487,7 @@ export default function Projects() {
       const { error } = await supabase.from("project_stages").insert(toInsert);
       if (error) throw error;
       toast.success(`${toInsert.length} stages added`);
-      fetchProjectDetails(selectedProject.id, true);
+      refreshSection(selectedProject.id, "project_stages");
     } catch (error: any) {
       toast.error(error.message || "Sync fail");
     }
@@ -6147,7 +4524,7 @@ export default function Projects() {
       setDepartmentDialogOpen(false);
       setNewDepartment({ name: "", department_id: "", department_type: "custom", manager_email: "", status: "active", start_date: "", due_date: "", notes: "" });
       if (selectedProject) {
-        fetchProjectDetails(selectedProject.id);
+        refreshSection(selectedProject.id, "project_departments");
       }
     } catch (error: any) {
       toast.error(error.message || "Failed to add department");
@@ -6185,7 +4562,7 @@ export default function Projects() {
       setDepartmentDialogOpen(false);
       setEditingDepartment(null);
       if (selectedProject) {
-        fetchProjectDetails(selectedProject.id);
+        refreshSection(selectedProject.id, "project_departments");
       }
     } catch (error: any) {
       toast.error(error.message || "Failed to update department");
@@ -6193,7 +4570,13 @@ export default function Projects() {
   };
 
   const deleteDepartment = async (departmentId: string) => {
-    if (!confirm("Delete this department? Its tasks will remain but become unassigned from any department.")) return;
+    const ok = await confirmAction({
+      title: "Delete this department?",
+      description: "Its tasks will remain but become unassigned from any department.",
+      confirmLabel: "Delete Department",
+      destructive: true,
+    });
+    if (!ok) return;
 
     try {
       const { error } = await supabase
@@ -6204,11 +4587,12 @@ export default function Projects() {
       if (error) throw error;
 
       toast.success("Department deleted successfully!");
+      if (selectedProject) void refreshSection(selectedProject.id, "project_tasks");
       if (selectedDepartment?.id === departmentId) {
         setSelectedDepartment(null);
       }
       if (selectedProject) {
-        fetchProjectDetails(selectedProject.id);
+        refreshSection(selectedProject.id, "project_departments");
       }
     } catch (error: any) {
       toast.error(error.message || "Failed to delete department");
@@ -6224,7 +4608,7 @@ export default function Projects() {
 
       if (deptTasksError || !deptTasks || deptTasks.length === 0) return;
 
-      const completedCount = deptTasks.filter((t: any) => t.status === "completed").length;
+      const completedCount = deptTasks.filter(t => t.status === "completed").length;
       const newProgress = Math.round((completedCount / deptTasks.length) * 100);
 
       await supabase
@@ -6238,8 +4622,10 @@ export default function Projects() {
 
   const updateTaskStatus = async (taskId: string, status: string) => {
     try {
-      const payload: Record<string, any> = { status };
-      if (status === "completed") payload.completion_date = new Date().toISOString();
+      const payload = {
+        status,
+        ...(status === "completed" ? { completion_date: new Date().toISOString() } : {}),
+      };
       const { error } = await supabase
         .from("project_tasks")
         .update(payload)
@@ -6250,14 +4636,14 @@ export default function Projects() {
       toast.success("Task updated successfully");
 
       if (status === "completed") {
-        notifyTaskCompleted({
+        import("@/services/emailService").then(({ notifyTaskCompleted }) => notifyTaskCompleted({
           taskId,
-          completedByName: displayPersonName((user as any)?.name || currentTeamMember?.name, user?.email),
-        }).then((res) => {
+          completedByName: displayPersonName(user?.user_metadata?.full_name || currentTeamMember?.name, user?.email),
+        })).then((res) => {
           if (res?.success) {
             toast.success("Completion email delivered from team@banegabrand.com");
           }
-        });
+        }).catch(() => toast.error("Could not send completion email"));
       }
 
       const changedTask = projectTasks.find(t => t.id === taskId);
@@ -6273,8 +4659,8 @@ export default function Projects() {
 
         // Project progress bar is driven by stages, not tasks.
 
-        await fetchProjectDetails(selectedProject.id);
-        refetch();
+        await refreshSection(selectedProject.id, "project_tasks");
+        void refreshSection(selectedProject.id, "project_departments");
       }
       queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
     } catch (error: any) {
@@ -6298,7 +4684,7 @@ export default function Projects() {
 
       toast.success(`Task assigned to ${name}`);
       if (selectedProject) {
-        fetchProjectDetails(selectedProject.id);
+        refreshSection(selectedProject.id, "project_tasks");
       }
       queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
       queryClient.invalidateQueries({ queryKey: ["all_tasks"] });
@@ -6355,7 +4741,7 @@ export default function Projects() {
         recomputeDepartmentProgress(departmentIdToSave);
       }
       if (selectedProject) {
-        fetchProjectDetails(selectedProject.id);
+        refreshSection(selectedProject.id, "project_tasks");
       }
       queryClient.invalidateQueries({ queryKey: ["my_tasks"] });
       queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
@@ -6366,7 +4752,13 @@ export default function Projects() {
   };
 
   const deleteTask = async (taskId: string) => {
-    if (!confirm("Delete this task?")) return;
+    const ok = await confirmAction({
+      title: "Delete this task?",
+      description: "This will permanently remove the task.",
+      confirmLabel: "Delete Task",
+      destructive: true,
+    });
+    if (!ok) return;
 
     try {
       const taskBeingDeleted = projectTasks.find(t => t.id === taskId);
@@ -6383,7 +4775,7 @@ export default function Projects() {
         recomputeDepartmentProgress(taskBeingDeleted.department_id);
       }
       if (selectedProject) {
-        fetchProjectDetails(selectedProject.id);
+        refreshSection(selectedProject.id, "project_tasks");
       }
       queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
       queryClient.invalidateQueries({ queryKey: ["all_tasks"] });
@@ -6411,7 +4803,7 @@ export default function Projects() {
       
       toast.success("Payment status updated successfully!");
       if (selectedProject) {
-        fetchProjectDetails(selectedProject.id);
+        refreshSection(selectedProject.id, "payments");
       }
     } catch (error: any) {
       toast.error(error.message);
@@ -6419,7 +4811,13 @@ export default function Projects() {
   };
 
   const deletePayment = async (paymentId: string) => {
-    if (!confirm("Delete this payment record?")) return;
+    const ok = await confirmAction({
+      title: "Delete this payment record?",
+      description: "This action cannot be undone.",
+      confirmLabel: "Delete Payment",
+      destructive: true,
+    });
+    if (!ok) return;
 
     try {
       const { error } = await supabase
@@ -6431,7 +4829,7 @@ export default function Projects() {
 
       toast.success("Payment deleted successfully!");
       if (selectedProject) {
-        fetchProjectDetails(selectedProject.id);
+        refreshSection(selectedProject.id, "payments");
       }
     } catch (error: any) {
       toast.error(error.message);
@@ -6465,9 +4863,6 @@ export default function Projects() {
       toast.success("Agreement added successfully!");
       setAgreementDialogOpen(false);
       setNewAgreement({ title: "", agreement_type: "banega_brand", status: "not_sent" });
-      if (selectedProject) {
-        fetchProjectDetails(selectedProject.id);
-      }
     } catch (error: any) {
       toast.error(error.message);
     }
@@ -6505,7 +4900,7 @@ export default function Projects() {
       setPaymentDialogOpen(false);
       setNewPayment({ payment_type: "client", milestone: "", amount: "", due_date: "", status: "pending" });
       if (selectedProject) {
-        fetchProjectDetails(selectedProject.id);
+        refreshSection(selectedProject.id, "payments");
       }
     } catch (error: any) {
       toast.error(error.message);
@@ -6566,7 +4961,7 @@ export default function Projects() {
       });
       
       if (selectedProject) {
-        fetchProjectDetails(selectedProject.id);
+        refreshSection(selectedProject.id, "manufacturing_tracker");
       }
       
     } catch (error: any) {
@@ -6623,7 +5018,7 @@ export default function Projects() {
       }
       
       if (selectedProject) {
-        fetchProjectDetails(selectedProject.id);
+        refreshSection(selectedProject.id, "project_documents");
       }
       
     } catch (error: any) {
@@ -6670,7 +5065,7 @@ export default function Projects() {
       if (error) throw error;
       toast.success(rows.length > 1 ? `${rows.length} links added` : "Link added");
       setFolderLinkDrafts((prev) => ({ ...prev, [folder]: { title: "", url: "" } }));
-      fetchProjectDetails(selectedProject.id);
+      refreshSection(selectedProject.id, "project_documents");
     } catch (error: any) {
       toast.error(error.message || "Failed to add link");
     } finally {
@@ -6737,7 +5132,7 @@ export default function Projects() {
       }
       
       if (selectedProject) {
-        fetchProjectDetails(selectedProject.id);
+        refreshSection(selectedProject.id, "project_documents");
       }
       
     } catch (error: any) {
@@ -6748,7 +5143,13 @@ export default function Projects() {
   };
 
   const deleteDocument = async (doc: Document) => {
-    if (!confirm(`Delete file "${doc.file_name}"?`)) return;
+    const ok = await confirmAction({
+      title: `Delete file "${doc.file_name}"?`,
+      description: "This document will be permanently removed from the project.",
+      confirmLabel: "Delete File",
+      destructive: true,
+    });
+    if (!ok) return;
     try {
       const { error } = await supabase.from("project_documents").delete().eq("id", doc.id);
       if (error) throw error;
@@ -6764,8 +5165,8 @@ export default function Projects() {
         /* storage cleanup optional */
       }
       toast.success("Document deleted");
-      setDocuments((prev) => prev.filter((d) => d.id !== doc.id));
-      if (selectedProject) fetchProjectDetails(selectedProject.id);
+      queryClient.setQueryData<Document[]>(["project-detail", selectedProject.id, "project_documents"], (prev = []) => prev.filter((d) => d.id !== doc.id));
+      if (selectedProject) refreshSection(selectedProject.id, "project_documents");
     } catch (error: any) {
       toast.error(error.message || "Failed to delete document");
     }
@@ -6815,7 +5216,7 @@ export default function Projects() {
       });
       
       if (selectedProject) {
-        fetchProjectDetails(selectedProject.id);
+        refreshSection(selectedProject.id, "client_communications");
       }
       
     } catch (error: any) {
@@ -6961,7 +5362,7 @@ export default function Projects() {
       );
       setNoteDialogOpen(false);
       resetNoteForm();
-      fetchProjectDetails(selectedProject.id);
+      refreshSection(selectedProject.id, "project_notes");
       queryClient.invalidateQueries({ queryKey: ["project_last_notes"] });
     } catch (error: any) {
       toast.error(error.message || "Failed to save note");
@@ -7002,7 +5403,7 @@ export default function Projects() {
       toast.success("Note updated successfully!");
       setNoteDialogOpen(false);
       resetNoteForm();
-      fetchProjectDetails(selectedProject.id);
+      refreshSection(selectedProject.id, "project_notes");
       queryClient.invalidateQueries({ queryKey: ["project_last_notes"] });
     } catch (error: any) {
       toast.error(error.message || "Failed to update note");
@@ -7012,7 +5413,13 @@ export default function Projects() {
   };
 
   const deleteNote = async (noteId: string) => {
-    if (!confirm("Delete this note?")) return;
+    const ok = await confirmAction({
+      title: "Delete this note?",
+      description: "This note will be permanently removed.",
+      confirmLabel: "Delete Note",
+      destructive: true,
+    });
+    if (!ok) return;
 
     try {
       const { error } = await supabase
@@ -7024,7 +5431,7 @@ export default function Projects() {
 
       toast.success("Note deleted successfully!");
       if (selectedProject) {
-        fetchProjectDetails(selectedProject.id);
+        refreshSection(selectedProject.id, "project_notes");
       }
       queryClient.invalidateQueries({ queryKey: ["project_last_notes"] });
     } catch (error: any) {
@@ -7130,7 +5537,7 @@ export default function Projects() {
 
       toast.success("Documentation saved!");
       setDocNoteEditing(false);
-      fetchProjectDetails(selectedProject.id);
+      refreshSection(selectedProject.id, "project_notes");
     } catch (error: any) {
       toast.error(error.message || "Failed to save documentation");
     }
@@ -7172,7 +5579,7 @@ export default function Projects() {
         if (data) setContentCalendarNoteId(data.id);
       }
       toast.success("Content calendar saved!");
-      fetchProjectDetails(selectedProject.id);
+      refreshSection(selectedProject.id, "project_notes");
     } catch (error: any) {
       toast.error(error.message || "Failed to save content calendar");
     } finally {
@@ -7280,7 +5687,13 @@ export default function Projects() {
   };
 
   const deleteProject = async (id: string) => {
-    if (!confirm("Delete this project? All data will be lost.")) return;
+    const ok = await confirmAction({
+      title: "Delete this project?",
+      description: "All project stages, tasks, notes, payments, and files will be permanently lost.",
+      confirmLabel: "Delete Project",
+      destructive: true,
+    });
+    if (!ok) return;
 
     try {
       const { error } = await supabase
@@ -7323,7 +5736,7 @@ export default function Projects() {
     };
   };
 
-  const exportToExcel = () => {
+  const exportToExcel = async () => {
     try {
       const exportData = projects.map((project: Project) => ({
         'Project ID': project.project_id,
@@ -7343,6 +5756,7 @@ export default function Projects() {
         'Created At': project.created_at ? format(new Date(project.created_at), 'dd-MM-yyyy') : '',
       }));
 
+      const XLSX = await import("xlsx");
       const ws = XLSX.utils.json_to_sheet(exportData);
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, 'Projects');
@@ -7377,8 +5791,9 @@ export default function Projects() {
 
   const previewExcelFile = (file: File) => {
     const reader = new FileReader();
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
       try {
+        const XLSX = await import("xlsx");
         const data = new Uint8Array(e.target?.result as ArrayBuffer);
         const workbook = XLSX.read(data, { type: 'array' });
         const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
@@ -7407,6 +5822,7 @@ export default function Projects() {
         reader.readAsArrayBuffer(importFile);
       });
 
+      const XLSX = await import("xlsx");
       const workbook = XLSX.read(fileData as ArrayBuffer, { type: 'array' });
       const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
       const jsonData = XLSX.utils.sheet_to_json(firstSheet);
@@ -7520,64 +5936,95 @@ export default function Projects() {
 
   // ── Top Navigation ──
   const TopNav = (
-    <div className="flex items-center gap-2 flex-wrap border-b pb-3">
-      <Button
-        variant={mainView === "projects" ? "default" : "outline"}
-        size="sm"
-        onClick={() => setMainView("projects")}
-      >
-        <FolderKanban className="h-4 w-4 mr-2" />
-        Projects
-      </Button>
-      <Button
-        variant={mainView === "my_tasks" ? "default" : "outline"}
-        size="sm"
-        onClick={() => setMainView("my_tasks")}
-      >
-        <ClipboardList className="h-4 w-4 mr-2" />
-        My Tasks
-        {myTaskStats.overdue > 0 && (
-          <Badge variant="destructive" className="ml-2 text-[10px] px-1.5 py-0">{myTaskStats.overdue}</Badge>
-        )}
-      </Button>
-      <Button
-        variant={mainView === "task_calendar" ? "default" : "outline"}
-        size="sm"
-        onClick={() => setMainView("task_calendar")}
-      >
-        <CalendarRange className="h-4 w-4 mr-2" />
-        Calendar
-      </Button>
-      {isAdmin && (
+    <>
+      <div className="flex items-center gap-2 flex-wrap border-b pb-3">
         <Button
-          variant={mainView === "task_assignment" ? "default" : "outline"}
+          variant={mainView === "projects" ? "default" : "outline"}
           size="sm"
-          onClick={() => setMainView("task_assignment")}
+          onClick={() => setMainView("projects")}
         >
-          <UsersIcon className="h-4 w-4 mr-2" />
-          Assignment
+          <FolderKanban className="h-4 w-4 mr-2" />
+          Projects
         </Button>
-      )}
-      <Button
-        variant={mainView === "chat" ? "default" : "outline"}
-        size="sm"
-        onClick={() => setMainView("chat")}
-      >
-        <MessageSquare className="h-4 w-4 mr-2" />
-        Team Chat
-        {chatUnread.length > 0 && (
-          <Badge variant="destructive" className="ml-2 text-[10px] px-1.5 py-0">{chatUnread.length}</Badge>
+        <Button
+          variant={mainView === "my_tasks" ? "default" : "outline"}
+          size="sm"
+          onClick={() => setMainView("my_tasks")}
+        >
+          <ClipboardList className="h-4 w-4 mr-2" />
+          My Tasks
+          {myTaskStats.overdue > 0 && (
+            <Badge variant="destructive" className="ml-2 text-[10px] px-1.5 py-0">{myTaskStats.overdue}</Badge>
+          )}
+        </Button>
+        <Button
+          variant={mainView === "task_calendar" ? "default" : "outline"}
+          size="sm"
+          onClick={() => setMainView("task_calendar")}
+        >
+          <CalendarRange className="h-4 w-4 mr-2" />
+          Calendar
+        </Button>
+        {isAdmin && (
+          <Button
+            variant={mainView === "task_assignment" ? "default" : "outline"}
+            size="sm"
+            onClick={() => setMainView("task_assignment")}
+          >
+            <UsersIcon className="h-4 w-4 mr-2" />
+            Assignment
+          </Button>
         )}
-      </Button>
-      {isAdmin && (
-        <Badge variant="outline" className="ml-auto text-[10px]">👑 {ADMIN_DISPLAY_NAME} — Admin View</Badge>
-      )}
-    </div>
+        <Button
+          variant={mainView === "chat" ? "default" : "outline"}
+          size="sm"
+          onClick={() => setMainView("chat")}
+        >
+          <MessageSquare className="h-4 w-4 mr-2" />
+          Team Chat
+          {chatUnread.length > 0 && (
+            <Badge variant="destructive" className="ml-2 text-[10px] px-1.5 py-0">{chatUnread.length}</Badge>
+          )}
+        </Button>
+        <Button
+          variant={mainView === "schedule" ? "default" : "outline"}
+          size="sm"
+          onClick={() => setMainView("schedule")}
+        >
+          <CalendarClock className="h-4 w-4 mr-2" />
+          Work Schedule
+          {dueWorkSchedulesCount > 0 && (
+            <Badge variant="destructive" className="ml-2 text-[10px] px-1.5 py-0">{dueWorkSchedulesCount}</Badge>
+          )}
+        </Button>
+        {isAdmin && (
+          <Badge variant="outline" className="ml-auto text-[10px]">👑 {ADMIN_DISPLAY_NAME} — Admin View</Badge>
+        )}
+      </div>
+      <ProjectWorkScheduleDialog
+        open={scheduleDialogOpen}
+        onOpenChange={setScheduleDialogOpen}
+        project={scheduleDialogProject}
+        initialSchedule={scheduleDialogInitial}
+        existingProjects={scheduleProjects}
+      />
+    </>
   );
+
+  // ── WORK SCHEDULE VIEW ──
+  if (mainView === "schedule") {
+    return (
+      <div className="space-y-6">
+        {TopNav}
+        <ProjectWorkSchedulePanel />
+      </div>
+    );
+  }
 
   // ── TASK CALENDAR VIEW ──
   if (mainView === "task_calendar") {
     const calendarTasks = isAdmin ? allTasks : myTasks;
+    const selectedCalendarTask = calendarTasks.find(task => task.id === selectedTaskId);
     return (
       <div className="space-y-6">
         {TopNav}
@@ -7626,17 +6073,17 @@ export default function Projects() {
         />
 
         {/* Task Detail Dialog */}
-        <TaskDetailDialog
+        {taskDetailDialogOpen && <TaskDetailDialog
           open={taskDetailDialogOpen}
           onOpenChange={(open) => {
             setTaskDetailDialogOpen(open);
             if (!open) setSelectedTaskId(null);
           }}
-          task={allTasks.find(t => t.id === selectedTaskId) || null}
+          task={selectedCalendarTask || null}
           itTeam={itTeam}
           subtasks={selectedTaskId ? dialogSubtasks[selectedTaskId] || [] : []}
           remarks={selectedTaskId ? dialogRemarks[selectedTaskId] || [] : []}
-          projectNote={selectedTaskId ? dialogProjectNotes[allTasks.find(t => t.id === selectedTaskId)?.project_id || ""] || null : null}
+          projectNote={selectedTaskId ? dialogProjectNotes[selectedCalendarTask?.project_id || ""] || null : null}
           currentUserEmail={user?.email || ""}
           onStatusChange={handleDialogStatusChange}
           onAssign={handleDialogAssign}
@@ -7652,8 +6099,8 @@ export default function Projects() {
           subtasksLoading={selectedTaskId ? dialogSubtasksLoading[selectedTaskId] || false : false}
           remarksLoading={selectedTaskId ? dialogRemarksLoading[selectedTaskId] || false : false}
           savingRemark={selectedTaskId ? dialogSavingRemark === selectedTaskId : false}
-          projectNoteLoading={selectedTaskId ? dialogProjectNotesLoading[allTasks.find(t => t.id === selectedTaskId)?.project_id || ""] || false : false}
-        />
+          projectNoteLoading={selectedTaskId ? dialogProjectNotesLoading[selectedCalendarTask?.project_id || ""] || false : false}
+        />}
       </div>
     );
   }
@@ -7684,24 +6131,26 @@ export default function Projects() {
           <h1 className="text-2xl font-bold tracking-tight">Task Assignment</h1>
           <p className="text-muted-foreground text-sm">Assign and manage tasks across the team</p>
         </div>
-        <TaskAssignmentPage 
+        <TaskAssignmentPage
+          allTasks={assignmentTasks}
+          isLoading={assignmentLoading}
           itTeam={itTeam} 
           user={user} 
           onTaskClick={handleTaskClick}
         />
 
         {/* Task Detail Dialog */}
-        <TaskDetailDialog
+        {taskDetailDialogOpen && <TaskDetailDialog
           open={taskDetailDialogOpen}
           onOpenChange={(open) => {
             setTaskDetailDialogOpen(open);
             if (!open) setSelectedTaskId(null);
           }}
-          task={allTasks.find(t => t.id === selectedTaskId) || null}
+          task={assignmentTasks.find(t => t.id === selectedTaskId) || null}
           itTeam={itTeam}
           subtasks={selectedTaskId ? dialogSubtasks[selectedTaskId] || [] : []}
           remarks={selectedTaskId ? dialogRemarks[selectedTaskId] || [] : []}
-          projectNote={selectedTaskId ? dialogProjectNotes[allTasks.find(t => t.id === selectedTaskId)?.project_id || ""] || null : null}
+          projectNote={selectedTaskId ? dialogProjectNotes[assignmentTasks.find(t => t.id === selectedTaskId)?.project_id || ""] || null : null}
           currentUserEmail={user?.email || ""}
           onStatusChange={handleDialogStatusChange}
           onAssign={handleDialogAssign}
@@ -7717,8 +6166,8 @@ export default function Projects() {
           subtasksLoading={selectedTaskId ? dialogSubtasksLoading[selectedTaskId] || false : false}
           remarksLoading={selectedTaskId ? dialogRemarksLoading[selectedTaskId] || false : false}
           savingRemark={selectedTaskId ? dialogSavingRemark === selectedTaskId : false}
-          projectNoteLoading={selectedTaskId ? dialogProjectNotesLoading[allTasks.find(t => t.id === selectedTaskId)?.project_id || ""] || false : false}
-        />
+          projectNoteLoading={selectedTaskId ? dialogProjectNotesLoading[assignmentTasks.find(t => t.id === selectedTaskId)?.project_id || ""] || false : false}
+        />}
       </div>
     );
   }
@@ -8214,7 +6663,7 @@ export default function Projects() {
           </>
         )}
 
-        <TaskDetailDialog
+        {taskDetailDialogOpen && <TaskDetailDialog
           open={taskDetailDialogOpen}
           onOpenChange={(open) => {
             setTaskDetailDialogOpen(open);
@@ -8241,7 +6690,7 @@ export default function Projects() {
           remarksLoading={selectedTaskId ? dialogRemarksLoading[selectedTaskId] || false : false}
           savingRemark={selectedTaskId ? dialogSavingRemark === selectedTaskId : false}
           projectNoteLoading={selectedTask ? dialogProjectNotesLoading[selectedTask.project_id] || false : false}
-        />
+        />}
       </div>
     );
   }
@@ -8362,6 +6811,16 @@ export default function Projects() {
   }
 
   // ── DETAIL VIEW ──
+  if (viewMode === "detail" && !selectedProject) {
+    return <div className="space-y-4">{TopNav}
+      {projectQuery.isLoading ? <div role="status" className="h-28 animate-pulse rounded-lg bg-muted" aria-label="Loading project" /> :
+        <div role="alert" className="flex items-center gap-3">
+          {projectQuery.isError ? "Could not load this project." : "Project not found."}
+          {projectQuery.isError && <Button variant="outline" onClick={() => void projectQuery.refetch()}>Retry</Button>}
+          <Button variant="ghost" onClick={handleBack}>Back to projects</Button>
+        </div>}
+    </div>;
+  }
   if (viewMode === "detail" && selectedProject) {
     const paymentSummary = getPaymentSummary();
     
@@ -8493,8 +6952,60 @@ export default function Projects() {
             <span>Started: {selectedProject.start_date ? format(new Date(selectedProject.start_date), "dd MMM yyyy") : "N/A"}</span>
             <span>Launch: {selectedProject.expected_launch_date ? format(new Date(selectedProject.expected_launch_date), "dd MMM yyyy") : "N/A"}</span>
           </div>
+          {(() => {
+            const projSchedule = scheduleByProjectId[selectedProject.id];
+            const projAlert = projSchedule
+              ? getScheduleAlertStatus(projSchedule, crmToday(), selectedProject.status)
+              : null;
+            return (
+              <div className="flex items-center justify-between gap-2 pt-2 mt-2 border-t text-xs">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-medium text-foreground">Work Schedule:</span>
+                  {!projSchedule ? (
+                    <span className="text-muted-foreground">Not scheduled</span>
+                  ) : !projSchedule.workEnabled ? (
+                    <Badge variant="secondary" className="text-[10px]">No — Hold / Stopped</Badge>
+                  ) : (
+                    <>
+                      <Badge variant="outline" className="text-[10px]">
+                        Yes ({projSchedule.startDate || "?"} → {projSchedule.endDate || "?"})
+                      </Badge>
+                      {projAlert === "due_today" && (
+                        <Badge className="bg-amber-500 text-white text-[10px]">Ends Today</Badge>
+                      )}
+                      {projAlert === "overdue" && (
+                        <Badge variant="destructive" className="text-[10px]">End Date Passed</Badge>
+                      )}
+                    </>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  onClick={() => {
+                    setScheduleDialogProject({
+                      id: selectedProject.id,
+                      name: selectedProject.name,
+                      brand_name: selectedProject.brand_name,
+                    });
+                    setScheduleDialogInitial(projSchedule || null);
+                    setScheduleDialogOpen(true);
+                  }}
+                >
+                  <CalendarClock className="h-3.5 w-3.5 mr-1" />
+                  {projSchedule ? "Edit Schedule" : "Schedule Work"}
+                </Button>
+              </div>
+            );
+          })()}
         </div>
 
+        {failedDetails.length > 0 && <div role="alert" className="flex items-center gap-3 text-sm">
+          Some project data could not be loaded.
+          <Button size="sm" variant="outline" onClick={() => failedDetails.forEach(query => void query.refetch())}>Retry</Button>
+        </div>}
         <Tabs value={activeTab} onValueChange={handleTabChange}>
           <TabsList className="grid grid-cols-2 md:grid-cols-5 lg:grid-cols-10 gap-2">
             <TabsTrigger value="overview">Overview</TabsTrigger>
@@ -8844,6 +7355,7 @@ export default function Projects() {
                           toast.loading("Sending onboarding Scope of Work email...", { id: "resend-process-mail" });
                           try {
                             const pmInfo = parseProjectManagerInfo(selectedProject.project_manager);
+                            const { sendProjectCreatedEmail } = await import("@/services/emailService");
                             const res = await sendProjectCreatedEmail({
                               to: selectedProject.client_email!,
                               clientName: selectedProject.name,
@@ -8916,7 +7428,7 @@ export default function Projects() {
                 </div>
               </CardHeader>
               <CardContent>
-                {loadingDetail && projectTasks.length === 0 ? (
+                {tasksQuery.isLoading ? (
                   <div className="flex justify-center py-4"><Loader2 className="h-6 w-6 animate-spin" /></div>
                 ) : (
                   <div className="space-y-2">
@@ -9053,7 +7565,7 @@ export default function Projects() {
                   </div>
                 </CardHeader>
                 <CardContent>
-                  {loadingDetail && departments.length === 0 ? (
+                  {departmentsQuery.isLoading ? (
                     <div className="flex justify-center py-8"><Loader2 className="h-8 w-8 animate-spin" /></div>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -9291,7 +7803,7 @@ export default function Projects() {
                 </div>
               </CardHeader>
               <CardContent>
-                {loadingDetail && projectTasks.length === 0 ? (
+                {tasksQuery.isLoading ? (
                   <div className="flex justify-center py-8"><Loader2 className="h-8 w-8 animate-spin" /></div>
                 ) : taskViewMode === "dashboard" ? (
                   <TaskDashboard tasks={filteredTasks} onStatusChange={updateTaskStatus} onDelete={deleteTask} />
@@ -9409,7 +7921,7 @@ export default function Projects() {
                                         .eq("id", item.id);
                                       if (error) throw error;
                                       toast.success("Status updated");
-                                      if (selectedProject) fetchProjectDetails(selectedProject.id);
+                                      if (selectedProject) refreshSection(selectedProject.id, "manufacturing_tracker");
                                     } catch (error: any) {
                                       toast.error(error.message);
                                     }
@@ -11126,7 +9638,7 @@ export default function Projects() {
       <Card>
         <CardContent className="p-6">
           <div className="space-y-4">
-            {filteredProjects.length === 0 ? (
+            {projectsFailed ? <div role="alert">Could not load projects. <Button variant="link" onClick={() => void refetch()}>Retry</Button></div> : isLoading ? <div role="status" aria-label="Loading projects" className="h-28 animate-pulse rounded-lg bg-muted" /> : filteredProjects.length === 0 ? (
               <div className="text-center py-12">
                 <FolderKanban className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
                 <p className="text-muted-foreground">
@@ -11139,7 +9651,7 @@ export default function Projects() {
                 )}
               </div>
             ) : (
-              filteredProjects.map((project: Project) => (
+              visibleProjects.map((project: Project) => (
                 <ProjectCard 
                   key={project.id} 
                   project={project} 
@@ -11150,9 +9662,25 @@ export default function Projects() {
                   lastAssignee={lastAssigneeByProject[project.id] || null}
                   stageProgress={project.completion_percentage}
                   hasOnboardingEmailSent={onboardingEmailSentProjects.has(project.id)}
+                  workSchedule={scheduleByProjectId[project.id] || null}
+                  onScheduleClick={(e, proj) => {
+                    e.stopPropagation();
+                    setScheduleDialogProject({
+                      id: proj.id,
+                      name: proj.name,
+                      brand_name: proj.brand_name,
+                    });
+                    setScheduleDialogInitial(scheduleByProjectId[proj.id] || null);
+                    setScheduleDialogOpen(true);
+                  }}
                 />
               ))
             )}
+            {pageCount > 1 && <nav aria-label="Project pages" className="flex items-center justify-end gap-3">
+              <Button variant="outline" size="sm" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>Previous</Button>
+              <span className="text-sm">Page {currentPage + 1} of {pageCount}</span>
+              <Button variant="outline" size="sm" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>Next</Button>
+            </nav>}
           </div>
         </CardContent>
       </Card>

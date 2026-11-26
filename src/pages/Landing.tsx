@@ -5,30 +5,20 @@ import { Badge } from "@/components/ui/badge";
 import {
   Users,
   BarChart3,
-  Calendar,
-  MessageSquare,
-  Shield,
   Briefcase,
   CheckCircle2,
   ArrowRight,
   Sparkles,
   Building2,
-  FileText,
   Bell,
-  Megaphone,
   ClipboardList,
   Target,
 } from "lucide-react";
 
 const features = [
-  { icon: Users, title: "Lead & Contact Management", desc: "Capture, score and nurture leads with a unified contact view." },
+  { icon: Users, title: "Lead Management", desc: "Capture leads, assign owners and track follow-ups." },
   { icon: Briefcase, title: "Deal Pipeline", desc: "Drag-and-drop deal stages with revenue forecasting." },
   { icon: ClipboardList, title: "Task Assignment", desc: "Assign tasks to teams, track status and daily progress." },
-  { icon: Calendar, title: "Attendance & Holidays", desc: "Daily check-in, leave management and holiday calendar." },
-  { icon: FileText, title: "Daily & Weekly Reports", desc: "Structured reporting with manager review workflow." },
-  { icon: MessageSquare, title: "Helpdesk", desc: "Internal ticketing for support and operations." },
-  { icon: Megaphone, title: "Marketing & Quotations", desc: "Track campaigns ROI and generate professional quotes." },
-  { icon: Shield, title: "DigiLocker Verification", desc: "Secure employee KYC with document verification." },
   { icon: Bell, title: "Broadcast Notifications", desc: "Send targeted or company-wide alerts in one click." },
   { icon: BarChart3, title: "Analytics Dashboard", desc: "Real-time KPIs across sales, HR and operations." },
   { icon: Building2, title: "Employee Directory", desc: "Centralised profiles with role-based access control." },
@@ -41,7 +31,7 @@ const plans = [
     price: "₹1,499",
     period: "/user/month",
     desc: "Perfect for small teams getting started.",
-    features: ["Up to 10 users", "Lead & Contact CRM", "Basic Reports", "Email Support"],
+    features: ["Up to 10 users", "Lead CRM", "Email Support"],
     cta: "Start Free Trial",
     highlight: false,
   },
@@ -50,7 +40,7 @@ const plans = [
     price: "₹2,999",
     period: "/user/month",
     desc: "Most popular for growing companies.",
-    features: ["Up to 50 users", "Full CRM + HR Suite", "Attendance & Tasks", "Helpdesk + Quotations", "Priority Support"],
+    features: ["Up to 50 users", "Full CRM + HR Suite", "Attendance & Tasks", "Priority Support"],
     cta: "Start Free Trial",
     highlight: true,
   },
@@ -59,7 +49,7 @@ const plans = [
     price: "Custom",
     period: "",
     desc: "For large organizations with custom needs.",
-    features: ["Unlimited users", "All Modules + DigiLocker", "Custom Integrations", "Dedicated Manager", "SLA & On-prem options"],
+    features: ["Unlimited users", "All CRM modules", "Custom Integrations", "Dedicated Manager", "SLA & On-prem options"],
     cta: "Contact Sales",
     highlight: false,
   },
@@ -99,7 +89,7 @@ export default function Landing() {
               The complete <span className="bg-gradient-to-r from-primary to-accent bg-clip-text text-transparent">Sales & HR CRM</span> for modern teams
             </h1>
             <p className="text-lg text-muted-foreground mb-8">
-              Manage leads, deals, employees, attendance, tasks, helpdesk and reporting — all in one secure, role-based platform.
+              Manage leads, deals, employees, attendance and tasks — all in one secure, role-based platform.
             </p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
               <Link to="/auth"><Button size="lg" className="gap-2">Start Free Trial <ArrowRight className="w-4 h-4" /></Button></Link>

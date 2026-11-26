@@ -1067,6 +1067,7 @@ GRANT EXECUTE ON FUNCTION public.set_user_primary_role(uuid, app_role) TO authen
 
 -- ========== 20260604160000_lead_comments_and_followup.sql ==========
 -- Lead comments with timestamps + follow-up scheduling
+-- Employees can log call notes; owner/admin/manager can view full history
 
 ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS next_call_date date;
 
@@ -1086,6 +1087,7 @@ CREATE INDEX IF NOT EXISTS idx_leads_next_call_date ON public.leads(next_call_da
 
 ALTER TABLE public.lead_comments ENABLE ROW LEVEL SECURITY;
 
+-- Users can view comments on leads they own, are assigned to, or if they are leaders
 DROP POLICY IF EXISTS "Users can view lead comments on accessible leads" ON public.lead_comments;
 CREATE POLICY "Users can view lead comments on accessible leads"
 ON public.lead_comments FOR SELECT
@@ -1104,6 +1106,7 @@ USING (
   )
 );
 
+-- Users can insert comments on leads they own or are assigned to, or if leader
 DROP POLICY IF EXISTS "Users can insert lead comments on accessible leads" ON public.lead_comments;
 CREATE POLICY "Users can insert lead comments on accessible leads"
 ON public.lead_comments FOR INSERT
@@ -1123,3 +1126,522 @@ WITH CHECK (
   )
 );
 
+
+-- ========== 20261125090000_employee_accounts.sql ==========
+-- Both historical triggers used the same profile insert function.
+DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
+DROP TRIGGER IF EXISTS on_auth_user_created_profile ON auth.users;
+CREATE TRIGGER on_auth_user_created_profile AFTER INSERT ON auth.users
+FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
+
+-- Only the Auth admin API can populate app metadata. Existing role rows are preserved.
+CREATE OR REPLACE FUNCTION public.handle_new_user_role()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  INSERT INTO public.user_roles (user_id, role)
+  VALUES (NEW.id, CASE WHEN NEW.raw_app_meta_data->>'employee_role' = 'admin'
+    THEN 'admin'::app_role ELSE 'employee'::app_role END);
+  RETURN NEW;
+END;
+$$;
+
+CREATE VIEW public.employee_directory WITH (security_invoker = true) AS
+SELECT p.*,
+  COALESCE((SELECT r.role::text FROM public.user_roles r WHERE r.user_id = p.user_id
+    ORDER BY CASE r.role::text WHEN 'owner' THEN 1 WHEN 'admin' THEN 2 WHEN 'hr_manager' THEN 3 WHEN 'tl' THEN 4 ELSE 5 END
+    LIMIT 1), 'employee') AS primary_role,
+  concat_ws(' ', p.display_name, p.email, p.phone, p.department) AS search_text
+FROM public.profiles p
+WHERE public.has_role(auth.uid(), 'owner') OR public.has_role(auth.uid(), 'admin');
+GRANT SELECT ON public.employee_directory TO authenticated;
+
+CREATE FUNCTION public.update_employee(_user_id uuid, _profile jsonb, _role app_role DEFAULT NULL)
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = public AS $$
+BEGIN
+  IF NOT (public.has_role(auth.uid(), 'admin') OR public.has_role(auth.uid(), 'owner')) THEN
+    RAISE EXCEPTION 'Admin access required';
+  END IF;
+  UPDATE public.profiles SET display_name = _profile->>'display_name',
+    phone = nullif(_profile->>'phone', ''), department = nullif(_profile->>'department', ''),
+    job_title = nullif(_profile->>'job_title', ''), employee_status = _profile->>'employee_status',
+    admin_notes = nullif(_profile->>'admin_notes', '') WHERE user_id = _user_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Employee no longer available'; END IF;
+  IF _role IS NOT NULL THEN PERFORM public.set_user_primary_role(_user_id, _role); END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.update_employee(uuid,jsonb,app_role) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.update_employee(uuid,jsonb,app_role) TO authenticated;
+
+
+-- ========== 20261125091000_lead_fields.sql ==========
+ALTER TABLE public.leads
+  ADD COLUMN IF NOT EXISTS assign_date timestamptz,
+  ADD COLUMN IF NOT EXISTS lost_date timestamptz,
+  ADD COLUMN IF NOT EXISTS lost_reason text,
+  ADD COLUMN IF NOT EXISTS temperature text,
+  ADD COLUMN IF NOT EXISTS in_shared_pool boolean DEFAULT false,
+  ADD COLUMN IF NOT EXISTS claimed_from_pool boolean DEFAULT false;
+
+CREATE INDEX IF NOT EXISTS idx_leads_assigned_created_at ON public.leads (assigned_to, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_leads_created_at_desc ON public.leads (created_at DESC);
+
+
+-- ========== 20261125100000_telecaller.sql ==========
+ALTER TYPE public.app_role ADD VALUE IF NOT EXISTS 'telecaller';
+
+CREATE OR REPLACE FUNCTION public.handle_new_user_role()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  requested text := NEW.raw_app_meta_data->>'employee_role';
+BEGIN
+  INSERT INTO public.user_roles (user_id, role)
+  VALUES (NEW.id, CASE WHEN requested IN ('admin', 'telecaller') THEN requested ELSE 'employee' END::public.app_role);
+  RETURN NEW;
+END;
+$$;
+
+CREATE FUNCTION public.is_telecaller() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  SELECT EXISTS (SELECT FROM public.user_roles WHERE user_id = (SELECT auth.uid()) AND role::text = 'telecaller')
+$$;
+REVOKE ALL ON FUNCTION public.is_telecaller() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.is_telecaller() TO authenticated;
+
+CREATE POLICY telecaller_assigned_leads ON public.leads AS RESTRICTIVE
+FOR ALL TO authenticated
+USING (NOT (SELECT public.is_telecaller()) OR assigned_to = (SELECT auth.uid()))
+WITH CHECK (NOT (SELECT public.is_telecaller()) OR assigned_to = (SELECT auth.uid()));
+
+-- Intersect existing CRM table policies with the two-module access scope.
+DO $$
+DECLARE
+  module_table text;
+BEGIN
+  FOREACH module_table IN ARRAY ARRAY['contacts','deals','holidays','complaints','attendance','campaigns',
+    'daily_reports','weekly_reports','email_settings','notifications','conversations','messages',
+    'quotations','project_payments','project_documents','project_notes'] LOOP
+    IF to_regclass(format('public.%I', module_table)) IS NOT NULL THEN
+      EXECUTE format('CREATE POLICY telecaller_module_access ON public.%I AS RESTRICTIVE FOR ALL TO authenticated
+        USING (NOT (SELECT public.is_telecaller())) WITH CHECK (NOT (SELECT public.is_telecaller()))', module_table);
+    END IF;
+  END LOOP;
+
+  IF to_regclass('public.project_tasks') IS NOT NULL THEN
+    EXECUTE 'CREATE POLICY telecaller_assigned_tasks ON public.project_tasks AS RESTRICTIVE
+      FOR ALL TO authenticated USING (NOT (SELECT public.is_telecaller()) OR assigned_to_email = (SELECT auth.jwt()->>''email''))';
+  END IF;
+END;
+$$;
+
+
+-- ========== 20261125110000_employee_lead_directory.sql ==========
+-- Older Auth accounts may own leads without a matching directory profile.
+INSERT INTO public.profiles (user_id, display_name, email)
+SELECT u.id, COALESCE(NULLIF(btrim(u.raw_user_meta_data->>'full_name'), ''),
+                      NULLIF(split_part(u.email, '@', 1), ''), u.id::text), u.email
+FROM auth.users u
+WHERE EXISTS (SELECT FROM public.leads l WHERE l.assigned_to = u.id)
+  AND NOT EXISTS (SELECT FROM public.profiles p WHERE p.user_id = u.id)
+ON CONFLICT (user_id) DO NOTHING;
+
+CREATE VIEW public.employee_lead_directory WITH (security_invoker = true) AS
+SELECT d.*, COALESCE(t.assigned_leads, 0) AS assigned_leads
+FROM public.employee_directory d
+LEFT JOIN (
+  SELECT assigned_to, count(*) AS assigned_leads
+  FROM public.leads
+  WHERE assigned_to IS NOT NULL
+  GROUP BY assigned_to
+) t ON t.assigned_to = d.user_id;
+GRANT SELECT ON public.employee_lead_directory TO authenticated;
+
+
+-- ========== 20261125120000_followup_assignment_gate.sql ==========
+-- Use the CRM business day consistently for employees and managers.
+CREATE FUNCTION public.followup_is_due(due_date date, lead_stage text, lead_status text)
+RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT due_date IS NOT NULL AND due_date <= (now() AT TIME ZONE 'Asia/Kolkata')::date
+    AND coalesce(lower(lead_stage),'') NOT IN ('lost','converted')
+    AND coalesce(lower(lead_status),'') NOT IN ('lost','converted')
+$$;
+
+ALTER TABLE public.leads ADD COLUMN followup_call_id uuid REFERENCES public.lead_comments(id) ON DELETE SET NULL;
+
+CREATE INDEX IF NOT EXISTS idx_lead_call_attempts ON public.lead_activity_log(lead_id,user_id,created_at DESC)
+WHERE action = 'called';
+
+CREATE FUNCTION public.guard_due_followup_edit() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public AS $$
+BEGIN
+  IF OLD.assigned_to IS NOT NULL AND public.followup_is_due(OLD.next_call_date, OLD.stage, OLD.status::text)
+     AND (NEW.next_call_date IS DISTINCT FROM OLD.next_call_date OR
+          NOT public.followup_is_due(NEW.next_call_date, NEW.stage, NEW.status::text)) THEN
+    IF NOT EXISTS (SELECT FROM public.lead_activity_log a WHERE a.lead_id = OLD.id AND a.user_id = OLD.assigned_to
+      AND a.action = 'called' AND a.created_at >= (OLD.next_call_date::timestamp AT TIME ZONE 'Asia/Kolkata')
+      AND (OLD.assign_date IS NULL OR a.created_at >= OLD.assign_date)) THEN
+      RAISE EXCEPTION 'Use Call on this lead before saving the follow-up outcome.';
+    END IF;
+    IF NEW.followup_call_id IS NOT DISTINCT FROM OLD.followup_call_id OR NOT EXISTS (
+      SELECT FROM public.lead_comments c WHERE c.id = NEW.followup_call_id AND c.lead_id = OLD.id
+        AND c.user_id = OLD.assigned_to AND c.user_id = auth.uid()
+        AND c.xmin = pg_current_xact_id()::xid AND c.next_call_date IS NOT DISTINCT FROM NEW.next_call_date
+        AND c.call_outcome IN ('answered','no_answer','busy','unreachable') AND btrim(c.comment) <> ''
+    ) THEN
+      RAISE EXCEPTION 'The assigned employee must log the follow-up call before completing or rescheduling this lead.';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER guard_due_followup_edit BEFORE UPDATE ON public.leads
+FOR EACH ROW EXECUTE FUNCTION public.guard_due_followup_edit();
+
+CREATE FUNCTION public.finish_followup_call(_lead_id uuid, _expected_date date, _outcome text, _note text, _next_date date)
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = public AS $$
+DECLARE
+  target public.leads%ROWTYPE;
+  comment_id uuid;
+BEGIN
+  SELECT * INTO target FROM public.leads WHERE id = _lead_id FOR UPDATE;
+  IF NOT FOUND OR auth.uid() IS NULL OR target.assigned_to IS DISTINCT FROM auth.uid() THEN
+    RAISE EXCEPTION 'Only the assigned employee can log this follow-up.';
+  END IF;
+  IF target.next_call_date IS DISTINCT FROM _expected_date OR
+     NOT public.followup_is_due(target.next_call_date,target.stage,target.status::text) THEN
+    RAISE EXCEPTION 'Follow-up changed. Refresh the lead before logging another call.';
+  END IF;
+  IF _outcome IS NULL OR _outcome NOT IN ('answered','no_answer','busy','unreachable')
+     OR nullif(btrim(_note),'') IS NULL THEN RAISE EXCEPTION 'Enter a call outcome and note.'; END IF;
+  IF _next_date <= (now() AT TIME ZONE 'Asia/Kolkata')::date THEN
+    RAISE EXCEPTION 'Choose a future follow-up date.';
+  END IF;
+  INSERT INTO public.lead_comments(lead_id,user_id,comment,call_outcome,next_call_date)
+    VALUES (_lead_id,auth.uid(),btrim(_note),_outcome,_next_date) RETURNING id INTO comment_id;
+  UPDATE public.leads SET next_call_date = _next_date, followup_call_id = comment_id WHERE id = _lead_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Could not update follow-up.'; END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.finish_followup_call(uuid,date,text,text,date) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.finish_followup_call(uuid,date,text,text,date) TO authenticated;
+
+-- Transition tables keep a bulk assignment atomic and evaluate existing follow-ups
+-- separately from leads arriving together in this statement.
+CREATE FUNCTION public.guard_new_assignments() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+DECLARE
+  recipient uuid;
+  recipients uuid[];
+  incoming uuid[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    SELECT array_agg(DISTINCT n.assigned_to ORDER BY n.assigned_to), array_agg(n.id)
+      INTO recipients,incoming FROM new_rows n WHERE n.assigned_to IS NOT NULL;
+  ELSE
+    SELECT array_agg(DISTINCT n.assigned_to ORDER BY n.assigned_to), array_agg(n.id)
+      INTO recipients,incoming FROM new_rows n JOIN old_rows o USING(id)
+      WHERE n.assigned_to IS NOT NULL AND n.assigned_to IS DISTINCT FROM o.assigned_to;
+  END IF;
+  IF recipients IS NULL THEN RETURN NULL; END IF;
+  FOREACH recipient IN ARRAY recipients LOOP
+    PERFORM pg_advisory_xact_lock(hashtextextended(recipient::text, 18));
+    IF EXISTS (SELECT FROM public.leads l WHERE l.assigned_to = recipient AND l.id <> ALL(incoming)
+      AND public.followup_is_due(l.next_call_date,l.stage,l.status::text)) THEN
+      RAISE EXCEPTION 'Assignment blocked. This employee must log calls for all due follow-ups and complete them or choose a future date.';
+    END IF;
+  END LOOP;
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER guard_new_leads AFTER INSERT ON public.leads REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION public.guard_new_assignments();
+CREATE TRIGGER guard_reassigned_leads AFTER UPDATE ON public.leads REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION public.guard_new_assignments();
+
+
+-- ========== 20261126100000_review_lead_assignment.sql ==========
+CREATE FUNCTION public.employee_followup_counts(_day date)
+RETURNS TABLE(employee_id uuid, total bigint)
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = public AS $$
+  SELECT assigned_to, count(*) FROM public.leads
+  WHERE next_call_date = _day AND assigned_to IS NOT NULL
+    AND lower(coalesce(stage,'')) NOT IN ('lost','converted')
+    AND lower(coalesce(status::text,'')) NOT IN ('lost','converted')
+  GROUP BY assigned_to
+$$;
+
+CREATE FUNCTION public.decide_lead_assignment(_recipient uuid, _ids uuid[], _day date,
+  _expected bigint, _action text)
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+DECLARE
+  pending bigint;
+  changed integer;
+  locked integer;
+BEGIN
+  IF NOT EXISTS (SELECT FROM public.user_roles WHERE user_id = auth.uid()
+    AND role::text IN ('admin','owner','manager','hr_manager','tl')) THEN
+    RAISE EXCEPTION 'Only an administrator can decide lead assignments.';
+  END IF;
+  IF _day IS NULL OR _action IS NULL OR _action NOT IN ('assign','call')
+    OR coalesce(cardinality(_ids),0) = 0 OR NOT EXISTS
+    (SELECT FROM public.profiles WHERE user_id = _recipient) THEN
+    RAISE EXCEPTION 'Choose an employee, leads and a work date.';
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(_recipient::text,18));
+  PERFORM id FROM public.leads WHERE id = ANY(_ids) ORDER BY id FOR UPDATE;
+  GET DIAGNOSTICS locked = ROW_COUNT;
+  IF locked <> cardinality(_ids) THEN RAISE EXCEPTION 'Selected leads changed. Refresh and retry.'; END IF;
+  SELECT coalesce((SELECT total FROM public.employee_followup_counts(_day)
+    WHERE employee_id = _recipient),0) INTO pending;
+  IF pending IS DISTINCT FROM _expected THEN
+    RAISE EXCEPTION 'Follow-up count changed. Review the updated count.';
+  END IF;
+  IF _action = 'call' THEN
+    IF pending = 0 THEN RAISE EXCEPTION 'No follow-ups scheduled for this date.'; END IF;
+    INSERT INTO public.notifications(user_id,title,message) VALUES (_recipient,'Call your follow-ups',
+      format('Please call your %s follow-up(s) scheduled for %s.',pending,to_char(_day,'DD Mon YYYY')));
+    RETURN 0;
+  END IF;
+
+  PERFORM set_config('crm.reviewed_recipient',_recipient::text,true);
+  UPDATE public.leads SET assigned_to = _recipient, assign_date = now(),
+    in_shared_pool = false, claimed_from_pool = false
+    WHERE id = ANY(_ids) AND assigned_to IS DISTINCT FROM _recipient;
+  GET DIAGNOSTICS changed = ROW_COUNT;
+  PERFORM set_config('crm.reviewed_recipient','',true);
+  IF changed > 0 THEN
+    INSERT INTO public.notifications(user_id,title,message) VALUES (_recipient,'New leads assigned',
+      format('Please work on the %s new lead(s) assigned to you for %s.',changed,to_char(_day,'DD Mon YYYY')));
+  END IF;
+  RETURN changed;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.decide_lead_assignment(uuid,uuid[],date,bigint,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.decide_lead_assignment(uuid,uuid[],date,bigint,text) TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.guard_new_assignments() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+DECLARE
+  recipient uuid;
+  recipients uuid[];
+  incoming uuid[];
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    SELECT array_agg(DISTINCT n.assigned_to ORDER BY n.assigned_to), array_agg(n.id)
+      INTO recipients,incoming FROM new_rows n WHERE n.assigned_to IS NOT NULL;
+  ELSE
+    SELECT array_agg(DISTINCT n.assigned_to ORDER BY n.assigned_to), array_agg(n.id)
+      INTO recipients,incoming FROM new_rows n JOIN old_rows o USING(id)
+      WHERE n.assigned_to IS NOT NULL AND n.assigned_to IS DISTINCT FROM o.assigned_to;
+  END IF;
+  IF recipients IS NULL THEN RETURN NULL; END IF;
+  FOREACH recipient IN ARRAY recipients LOOP
+    PERFORM pg_advisory_xact_lock(hashtextextended(recipient::text, 18));
+    IF TG_OP = 'UPDATE' AND current_setting('crm.reviewed_recipient',true) = recipient::text
+       AND EXISTS (SELECT FROM public.user_roles WHERE user_id = auth.uid()
+         AND role::text IN ('admin','owner','manager','hr_manager','tl')) THEN
+      CONTINUE;
+    END IF;
+    IF EXISTS (SELECT FROM public.leads l WHERE l.assigned_to = recipient AND l.id <> ALL(incoming)
+      AND public.followup_is_due(l.next_call_date,l.stage,l.status::text)) THEN
+      RAISE EXCEPTION 'Assignment blocked. This employee must log calls for all due follow-ups and complete them or choose a future date.';
+    END IF;
+  END LOOP;
+  RETURN NULL;
+END;
+$$;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM pg_publication WHERE pubname = 'supabase_realtime')
+    AND NOT EXISTS (SELECT FROM pg_publication_tables WHERE pubname = 'supabase_realtime'
+      AND schemaname = 'public' AND tablename = 'notifications') THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.notifications;
+  END IF;
+END;
+$$;
+
+
+-- ========== 20261126110000_crm_dashboard_performance.sql ==========
+-- Keep dashboard transfers proportional to team size. Table policies apply to each aggregate.
+CREATE FUNCTION public.crm_dashboard_summary()
+RETURNS jsonb LANGUAGE sql STABLE SECURITY INVOKER SET search_path = public AS $$
+  WITH lead_stats AS (
+    SELECT count(*) AS total_leads, count(assigned_to) AS assigned_leads,
+      count(*) FILTER (WHERE coalesce(business_status,'') IN ('','active') AND coalesce(stage,'') <> 'lost') AS active_leads,
+      count(*) FILTER (WHERE business_status = 'no-go') AS no_go_leads,
+      count(*) FILTER (WHERE business_status = 'done') AS done_leads
+    FROM public.leads
+  ), deal_stats AS (
+    SELECT count(*) FILTER (WHERE stage NOT IN ('closed_won','closed_lost')) AS open_deals,
+      coalesce(sum(value) FILTER (WHERE stage NOT IN ('closed_won','closed_lost')),0) AS pipeline,
+      coalesce(sum(value) FILTER (WHERE stage = 'closed_won'),0) AS won_revenue
+    FROM public.deals
+  ), task_counts AS (
+    SELECT assigned_to, count(*) AS total,
+      count(*) FILTER (WHERE coalesce(nullif(task_status,''), CASE WHEN completed THEN 'completed' ELSE 'pending' END) = 'completed') AS completed
+    FROM public.activities GROUP BY assigned_to
+  )
+  SELECT to_jsonb(l) || to_jsonb(d) || jsonb_build_object(
+    'total_tasks', coalesce(sum(t.total),0), 'completed_tasks', coalesce(sum(t.completed),0),
+    'by_employee', coalesce(jsonb_object_agg(t.assigned_to,jsonb_build_object('total',t.total,'completed',t.completed))
+      FILTER (WHERE t.assigned_to IS NOT NULL),'{}'::jsonb))
+  FROM lead_stats l CROSS JOIN deal_stats d LEFT JOIN task_counts t ON true GROUP BY l,d
+$$;
+REVOKE ALL ON FUNCTION public.crm_dashboard_summary() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.crm_dashboard_summary() TO authenticated;
+
+CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON public.notifications(user_id,created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_activities_created_id ON public.activities(created_at DESC,id);
+
+CREATE FUNCTION public.employee_assigned_lead_totals()
+RETURNS jsonb LANGUAGE sql STABLE SECURITY INVOKER SET search_path = public AS $$
+  SELECT coalesce(jsonb_object_agg(assigned_to,total),'{}'::jsonb)
+  FROM (SELECT assigned_to,count(*) AS total FROM public.leads
+        WHERE assigned_to IS NOT NULL GROUP BY assigned_to) counts
+$$;
+REVOKE ALL ON FUNCTION public.employee_assigned_lead_totals() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.employee_assigned_lead_totals() TO authenticated;
+
+
+-- ========== 20261126120000_owner_rbac_hierarchy.sql ==========
+-- Strict RBAC Hierarchy:
+-- 1. Only Owner can create, edit, demote, promote, or remove Admin/Owner accounts.
+-- 2. Admins cannot edit, demote, or delete other Admins or Owner accounts, nor promote users to Admin.
+-- 3. Admins can manage standard Employees and update their own profile.
+
+CREATE OR REPLACE FUNCTION public.set_user_primary_role(_user_id uuid, _role app_role)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $$
+DECLARE
+  caller_is_owner boolean;
+  caller_is_admin boolean;
+  target_is_privileged boolean;
+BEGIN
+  caller_is_owner := public.has_role(auth.uid(), 'owner'::app_role);
+  caller_is_admin := public.has_role(auth.uid(), 'admin'::app_role);
+
+  IF NOT (caller_is_owner OR caller_is_admin) THEN
+    RAISE EXCEPTION 'Not authorized';
+  END IF;
+
+  SELECT EXISTS (
+    SELECT 1 FROM public.user_roles
+    WHERE user_id = _user_id
+      AND role::text IN ('owner', 'admin')
+  ) INTO target_is_privileged;
+
+  IF NOT caller_is_owner THEN
+    IF target_is_privileged THEN
+      RAISE EXCEPTION 'Only the Owner can edit or remove an Admin or Owner account';
+    END IF;
+    IF _role::text IN ('owner', 'admin') THEN
+      RAISE EXCEPTION 'Only the Owner can assign Admin or Owner roles';
+    END IF;
+  END IF;
+
+  IF caller_is_owner AND _user_id = auth.uid() AND _role::text <> 'owner' AND public.has_role(_user_id, 'owner'::app_role) THEN
+    RAISE EXCEPTION 'Owner cannot remove their own Owner role';
+  END IF;
+
+  DELETE FROM public.user_roles WHERE user_id = _user_id;
+  INSERT INTO public.user_roles (user_id, role) VALUES (_user_id, _role)
+  ON CONFLICT (user_id, role) DO NOTHING;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.set_user_primary_role(uuid, app_role) TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.update_employee(_user_id uuid, _profile jsonb, _role app_role DEFAULT NULL)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  caller_is_owner boolean;
+  caller_is_admin boolean;
+  target_is_privileged boolean;
+BEGIN
+  caller_is_owner := public.has_role(auth.uid(), 'owner'::app_role);
+  caller_is_admin := public.has_role(auth.uid(), 'admin'::app_role);
+
+  IF NOT (caller_is_owner OR caller_is_admin) THEN
+    RAISE EXCEPTION 'Admin access required';
+  END IF;
+
+  SELECT EXISTS (
+    SELECT 1 FROM public.user_roles
+    WHERE user_id = _user_id
+      AND role::text IN ('owner', 'admin')
+  ) INTO target_is_privileged;
+
+  IF NOT caller_is_owner THEN
+    IF target_is_privileged THEN
+      RAISE EXCEPTION 'Only the Owner can edit an Admin or Owner account';
+    END IF;
+    IF _role IS NOT NULL AND _role::text IN ('owner', 'admin') THEN
+      RAISE EXCEPTION 'Only the Owner can assign Admin or Owner roles';
+    END IF;
+  END IF;
+
+  UPDATE public.profiles
+  SET display_name = _profile->>'display_name',
+      phone = nullif(_profile->>'phone', ''),
+      department = nullif(_profile->>'department', ''),
+      job_title = nullif(_profile->>'job_title', ''),
+      employee_status = _profile->>'employee_status',
+      admin_notes = nullif(_profile->>'admin_notes', '')
+  WHERE user_id = _user_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Employee no longer available';
+  END IF;
+
+  IF _role IS NOT NULL THEN
+    PERFORM public.set_user_primary_role(_user_id, _role);
+  END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.update_employee(uuid, jsonb, app_role) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.update_employee(uuid, jsonb, app_role) TO authenticated;
+
+-- Tighten RLS policies on user_roles
+DROP POLICY IF EXISTS "Admins can manage roles" ON public.user_roles;
+DROP POLICY IF EXISTS "Admins can manage employee roles" ON public.user_roles;
+CREATE POLICY "Admins can manage employee roles"
+ON public.user_roles FOR ALL
+USING (
+  public.has_role(auth.uid(), 'admin'::app_role)
+  AND NOT public.has_role(user_id, 'owner'::app_role)
+  AND NOT public.has_role(user_id, 'admin'::app_role)
+)
+WITH CHECK (
+  public.has_role(auth.uid(), 'admin'::app_role)
+  AND role::text NOT IN ('owner', 'admin')
+  AND NOT public.has_role(user_id, 'owner'::app_role)
+  AND NOT public.has_role(user_id, 'admin'::app_role)
+);
+
+DROP POLICY IF EXISTS "Owners can manage roles" ON public.user_roles;
+CREATE POLICY "Owners can manage roles"
+ON public.user_roles FOR ALL
+USING (public.has_role(auth.uid(), 'owner'::app_role))
+WITH CHECK (public.has_role(auth.uid(), 'owner'::app_role));
+
+-- Tighten RLS policies on profiles: Owner updates any profile; Admins can update own profile or non-admin employees
+DROP POLICY IF EXISTS "Admins can update all profiles" ON public.profiles;
+CREATE POLICY "Admins can update all profiles"
+ON public.profiles FOR UPDATE
+USING (
+  public.has_role(auth.uid(), 'owner'::app_role)
+  OR auth.uid() = user_id
+  OR (
+    public.has_role(auth.uid(), 'admin'::app_role)
+    AND NOT public.has_role(user_id, 'owner'::app_role)
+    AND NOT public.has_role(user_id, 'admin'::app_role)
+  )
+);

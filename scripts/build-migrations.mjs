@@ -16,5 +16,5 @@ for (const file of files) {
 }
 
 const out = join(__dirname, "..", "supabase", "RUN_ALL_MIGRATIONS.sql");
-writeFileSync(out, sql);
+writeFileSync(out, sql.trimEnd() + "\n");
 console.log(`Wrote ${files.length} migrations to supabase/RUN_ALL_MIGRATIONS.sql`);

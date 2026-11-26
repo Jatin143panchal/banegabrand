@@ -5,8 +5,8 @@
 @layer base {
   :root {
     /* White & light grey surfaces */
-    --background: 0 0% 99%;
-    --foreground: 220 12% 14%;
+    --background: 220 20% 97%;
+    --foreground: 220 23% 14%;
 
     --card: 0 0% 100%;
     --card-foreground: 220 12% 14%;
@@ -15,7 +15,7 @@
     --popover-foreground: 220 12% 14%;
 
     /* Orange brand */
-    --primary: 25 95% 50%;
+    --primary: 20 89% 43%;
     --primary-foreground: 0 0% 100%;
 
     --secondary: 220 8% 93%;
@@ -24,8 +24,8 @@
     --muted: 220 8% 96%;
     --muted-foreground: 220 6% 42%;
 
-    --accent: 25 88% 42%;
-    --accent-foreground: 0 0% 100%;
+    --accent: 25 85% 95%;
+    --accent-foreground: 21 78% 31%;
 
     --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 100%;
@@ -37,13 +37,13 @@
     --radius: 0.625rem;
 
     /* Dark grey sidebar + orange highlights */
-    --sidebar-background: 220 12% 16%;
+    --sidebar-background: 220 23% 13%;
     --sidebar-foreground: 0 0% 92%;
     --sidebar-primary: 25 95% 52%;
     --sidebar-primary-foreground: 0 0% 100%;
-    --sidebar-accent: 220 10% 22%;
+    --sidebar-accent: 220 17% 21%;
     --sidebar-accent-foreground: 0 0% 96%;
-    --sidebar-border: 220 10% 24%;
+    --sidebar-border: 220 15% 23%;
     --sidebar-ring: 25 95% 52%;
 
     --success: 25 75% 38%;
@@ -107,5 +107,52 @@
   }
   .stat-gradient {
     background: linear-gradient(135deg, hsl(var(--primary) / 0.1), hsl(220 8% 96% / 0.9));
+  }
+}
+
+@layer components {
+  .brand-mark {
+    @apply grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-sidebar-primary text-xl font-black italic text-white;
+    box-shadow: inset 0 -3px 0 rgb(0 0 0 / .12);
+  }
+  [data-sidebar="menu-button"] { @apply h-9 gap-3 px-3; }
+  [data-sidebar="menu-button"][data-active="true"] { @apply bg-sidebar-accent text-white; box-shadow: inset 3px 0 hsl(var(--sidebar-primary)); }
+  [data-sidebar="menu-button"][data-active="true"] svg { color: hsl(var(--sidebar-primary)); }
+  [data-sidebar="group-label"] { @apply text-[10px] font-semibold uppercase tracking-widest text-sidebar-foreground/65; }
+  .crm-topbar { min-height: 3.75rem; }
+  .crm-main { width: 100%; max-width: 112rem; margin-inline: auto; }
+  .crm-main h1 { letter-spacing: -.04em; line-height: 1.15; }
+  .crm-card { box-shadow: 0 2px 8px -5px hsl(var(--foreground) / .16); }
+  .lead-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(8.5rem, 100%), 1fr)); gap: .65rem; }
+  .lead-metric { @apply grid items-center gap-x-1 gap-y-2 rounded-xl border bg-card p-3 text-left text-muted-foreground transition-colors; grid-template-columns: 1fr auto; }
+  .lead-metric > svg { grid-column: 2; grid-row: 1; }
+  .lead-metric > span { grid-column: 1; grid-row: 1; font-size: .75rem; font-weight: 600; }
+  .lead-metric strong { @apply text-2xl font-semibold tracking-tight text-foreground; font-variant-numeric: tabular-nums; }
+  .lead-metric:hover, .lead-metric[aria-pressed="true"] { border-color: hsl(var(--primary) / .55); }
+  .lead-metric[aria-pressed="true"] { box-shadow: inset 0 2px hsl(var(--primary)); }
+  .lead-metric[aria-pressed="true"] svg { color: hsl(var(--primary)); }
+  .lead-sections { @apply flex flex-wrap gap-2 border-b; }
+  .lead-sections button { @apply inline-flex items-center gap-2 whitespace-nowrap border-b-2 border-transparent px-3 py-2.5 text-sm font-medium text-muted-foreground; }
+  .lead-sections button[aria-pressed="true"] { @apply border-primary text-foreground; }
+  .lead-sections button[aria-pressed="true"] svg { @apply text-primary; }
+  @media (max-width: 640px) {
+    .lead-metrics { display: flex; overflow-x: auto; padding-bottom: .25rem; }
+    .lead-metric { min-width: 8rem; }
+    .lead-sections button { @apply px-2; }
+  }
+}
+
+@layer components {
+  .lead-contact { @apply inline-flex items-center gap-2 text-left hover:text-primary; }
+  .lead-contact strong, .lead-contact small { display: block; }
+  .lead-contact small { @apply text-xs font-normal text-muted-foreground; }
+  .lead-initials { @apply grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-secondary text-xs font-semibold text-secondary-foreground; }
+  .lead-table thead th { white-space: nowrap; }
+  .lead-table.expanded table { min-width: 86rem; }
+  .lead-table.expanded :is(th, td) { display: table-cell; }
+  @media (max-width: 767px) {
+    .lead-table.compact :is(th, td):is(:nth-child(1), :nth-child(3), :nth-child(5), :nth-child(7), :nth-child(8)) { display: none; }
+    .lead-table.compact :is(th, td) { padding-inline: .35rem; }
+    .lead-initials { display: none; }
   }
 }

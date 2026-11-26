@@ -10,17 +10,6 @@ export interface Lead {
   createdAt: string;
 }
 
-export interface Contact {
-  id: string;
-  name: string;
-  email: string;
-  phone: string;
-  company: string;
-  position: string;
-  lastContact: string;
-  tags: string[];
-}
-
 export interface Deal {
   id: string;
   title: string;
@@ -50,14 +39,6 @@ export const leads: Lead[] = [
   { id: "L004", name: "Sneha Reddy", email: "sneha@dataworks.in", phone: "+91 65432 10987", company: "DataWorks", source: "Cold Call", status: "new", value: 320000, createdAt: "2026-04-02" },
   { id: "L005", name: "Vikram Singh", email: "vikram@nexgen.com", phone: "+91 54321 09876", company: "NexGen Tech", source: "Trade Show", status: "contacted", value: 600000, createdAt: "2026-03-20" },
   { id: "L006", name: "Meera Joshi", email: "meera@cloudhub.in", phone: "+91 43210 98765", company: "CloudHub", source: "Website", status: "lost", value: 180000, createdAt: "2026-03-15" },
-];
-
-export const contacts: Contact[] = [
-  { id: "C001", name: "Arjun Mehta", email: "arjun@abcgroup.in", phone: "+91 98765 11111", company: "ABC Group", position: "CEO", lastContact: "2026-04-02", tags: ["VIP", "Decision Maker"] },
-  { id: "C002", name: "Kavita Nair", email: "kavita@sunriseltd.com", phone: "+91 98765 22222", company: "Sunrise Ltd", position: "CTO", lastContact: "2026-03-30", tags: ["Technical"] },
-  { id: "C003", name: "Rohit Gupta", email: "rohit@megacorp.in", phone: "+91 98765 33333", company: "MegaCorp", position: "VP Sales", lastContact: "2026-03-28", tags: ["Partner"] },
-  { id: "C004", name: "Anita Desai", email: "anita@startech.com", phone: "+91 98765 44444", company: "StarTech", position: "Director", lastContact: "2026-04-01", tags: ["Decision Maker"] },
-  { id: "C005", name: "Suresh Iyer", email: "suresh@blueocean.in", phone: "+91 98765 55555", company: "Blue Ocean", position: "Manager", lastContact: "2026-03-25", tags: ["Prospect"] },
 ];
 
 export const deals: Deal[] = [

@@ -95,3 +95,14 @@ Or create the same users manually in **Authentication → Users** with the email
 - **Invalid API key**: confirm publishable key in `.env` matches Dashboard → API  
 - **Role / permission errors**: run migration `20260604130000_banegabrand_gmail_roles.sql` and seed again  
 - **Enum errors on lead status**: run `20260604120000_lead_status_extended.sql`
+
+## Employee accounts
+
+For an existing CRM database, apply `supabase/migrations/20261125090000_employee_accounts.sql` and then `supabase/migrations/20261125091000_lead_fields.sql` followed by `supabase/migrations/20261125100000_telecaller.sql` before deploying the frontend or the function. Deploy both account-management functions to the same Supabase project as the frontend.
+
+```sh
+supabase functions deploy create-employee --project-ref joxgjpkuwwalxhxugejg
+supabase functions deploy seed-users
+```
+
+An existing owner or admin can open **Employees > Add Employee**, choose Employee, Telecaller or Admin and set a login password. Newly self-registered users receive the employee role. The seed function requires server-side service-role authorization.

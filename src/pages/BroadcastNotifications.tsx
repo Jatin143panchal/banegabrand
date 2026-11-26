@@ -26,11 +26,22 @@ export default function BroadcastNotifications() {
   const [type, setType] = useState("info");
   const [sending, setSending] = useState(false);
   const [broadcastAll, setBroadcastAll] = useState(true);
+  const [includeSelf, setIncludeSelf] = useState(false);
+  const [loadingRecipients, setLoadingRecipients] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const loadRecipients = () => {
+    setLoadingRecipients(true);
+    setLoadError(null);
+    supabase.from("profiles").select("user_id, display_name, avatar_url").then(({ data, error }) => {
+      if (error) setLoadError(error.message || "Could not load recipients.");
+      else setEmployees((data ?? []).filter((p) => p.user_id !== user?.id));
+      setLoadingRecipients(false);
+    });
+  };
 
   useEffect(() => {
-    supabase.from("profiles").select("user_id, display_name, avatar_url").then(({ data }) => {
-      setEmployees((data ?? []).filter((p) => p.user_id !== user?.id));
-    });
+    loadRecipients();
   }, [user?.id]);
 
   if (!canSend) return <Navigate to="/" replace />;
@@ -43,7 +54,10 @@ export default function BroadcastNotifications() {
 
   const send = async () => {
     if (!title.trim()) { toast({ title: "Title required", variant: "destructive" }); return; }
-    const recipients = broadcastAll ? employees.map((e) => e.user_id) : Array.from(selected);
+    const baseRecipients = broadcastAll ? employees.map((e) => e.user_id) : Array.from(selected);
+    const recipients = includeSelf && user?.id && !baseRecipients.includes(user.id)
+      ? [...baseRecipients, user.id]
+      : baseRecipients;
     if (recipients.length === 0) { toast({ title: "Select at least one recipient", variant: "destructive" }); return; }
     setSending(true);
     const rows = recipients.map((uid) => ({ user_id: uid, title, message: message || null, type }));
@@ -51,7 +65,8 @@ export default function BroadcastNotifications() {
     setSending(false);
     if (error) toast({ title: "Failed", description: error.message, variant: "destructive" });
     else {
-      toast({ title: `Sent to ${recipients.length} ${recipients.length === 1 ? "person" : "people"}` });
+      toast({ title: `Sent pop-up notification to ${recipients.length} ${recipients.length === 1 ? "person" : "people"}` });
+      window.dispatchEvent(new Event("crm:notifications-refresh"));
       setTitle(""); setMessage(""); setSelected(new Set());
     }
   };
@@ -62,13 +77,13 @@ export default function BroadcastNotifications() {
         <Megaphone className="h-7 w-7 text-primary" />
         <div>
           <h1 className="text-2xl font-bold">Send Notifications</h1>
-          <p className="text-sm text-muted-foreground">Broadcast announcements to your team</p>
+          <p className="text-sm text-muted-foreground">Broadcast pop-up &amp; bell announcements to users and admins</p>
         </div>
       </div>
 
       <div className="grid md:grid-cols-2 gap-6">
         <Card>
-          <CardHeader><CardTitle>Compose</CardTitle><CardDescription>Notification details</CardDescription></CardHeader>
+          <CardHeader><CardTitle>Compose</CardTitle><CardDescription>Recipients receive a live pop-up dialog and bell alert</CardDescription></CardHeader>
           <CardContent className="space-y-4">
             <div className="grid gap-2"><Label>Title *</Label><Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Team meeting at 3 PM" /></div>
             <div className="grid gap-2"><Label>Message</Label><Textarea value={message} onChange={(e) => setMessage(e.target.value)} rows={5} /></div>
@@ -83,7 +98,11 @@ export default function BroadcastNotifications() {
             </div>
             <div className="flex items-center gap-2">
               <Checkbox id="all" checked={broadcastAll} onCheckedChange={(v) => setBroadcastAll(!!v)} />
-              <Label htmlFor="all" className="cursor-pointer">Send to all employees</Label>
+              <Label htmlFor="all" className="cursor-pointer">Send to all users &amp; admins</Label>
+            </div>
+            <div className="flex items-center gap-2">
+              <Checkbox id="include-self" checked={includeSelf} onCheckedChange={(v) => setIncludeSelf(!!v)} />
+              <Label htmlFor="include-self" className="cursor-pointer">Also send pop-up to me (admin preview)</Label>
             </div>
             <Button onClick={send} disabled={sending} className="w-full">
               <Send className="h-4 w-4 mr-2" /> {sending ? "Sending..." : "Send Notification"}
@@ -93,10 +112,21 @@ export default function BroadcastNotifications() {
 
         <Card>
           <CardHeader>
-            <CardTitle>Recipients ({broadcastAll ? employees.length : selected.size})</CardTitle>
+            <CardTitle>
+              Recipients ({(broadcastAll ? employees.length : selected.size) + (includeSelf && user?.id ? 1 : 0)})
+            </CardTitle>
             <CardDescription>{broadcastAll ? "All employees will receive this" : "Pick specific employees"}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-2 max-h-[420px] overflow-y-auto">
+            {loadingRecipients ? (
+              <p className="text-sm text-muted-foreground text-center py-8">Loading recipients...</p>
+            ) : loadError ? (
+              <div role="alert" className="text-sm text-destructive flex items-center justify-between gap-2 py-6">
+                <span>{loadError}</span>
+                <Button variant="outline" size="sm" onClick={loadRecipients}>Retry</Button>
+              </div>
+            ) : (
+            <>
             {employees.map((e) => {
               const initials = (e.display_name || "U").slice(0, 2).toUpperCase();
               const isSel = broadcastAll || selected.has(e.user_id);
@@ -114,6 +144,8 @@ export default function BroadcastNotifications() {
               );
             })}
             {employees.length === 0 && <p className="text-sm text-muted-foreground text-center py-8">No employees found</p>}
+            </>
+            )}
           </CardContent>
         </Card>
       </div>

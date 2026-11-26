@@ -1,65 +1,66 @@
+import { preloadSidebarPage, sidebarPages } from "@/lib/sidebarPages";
+import { canOpenCrmPage } from "@/lib/roles";
+import { useUserRoles } from "@/hooks/useAdmin";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Route, Routes, Navigate } from "react-router-dom";
-import { useEffect } from "react";
-import { supabase } from "@/integrations/supabase/client";
-import { Toaster as Sonner } from "@/components/ui/sonner";
-import { Toaster } from "@/components/ui/toaster";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import { BrowserRouter, Route, Routes, Navigate, useLocation } from "react-router-dom";
+import { lazy, Suspense, useEffect, useMemo } from "react";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
-import { CrmLayout } from "@/components/CrmLayout";
-import Leads from "./pages/Leads";
-import Contacts from "./pages/Contacts";
-import Reports from "./pages/Reports";
-import Settings from "./pages/Settings";
-import Holidays from "./pages/Holidays";
-import AdminDashboard from "./pages/AdminDashboard";
-import TaskAssignment from "./pages/TaskAssignment";
-import TeamRoles from "./pages/TeamRoles";
-import Helpdesk from "./pages/Helpdesk";
-import Quotations from "./pages/Quotations";
-import Profile from "./pages/Profile";
-import MyTasks from "./pages/MyTasks";
-import TeamTaskReport from "./pages/TeamTaskReport";
-import DigiLocker from "./pages/DigiLocker";
-import BroadcastNotifications from "./pages/BroadcastNotifications";
-import EmployeeDirectory from "./pages/EmployeeDirectory";
-import Auth from "./pages/Auth";
-import Landing from "./pages/Landing";
-import NotFound from "./pages/NotFound";
-import AllUsers from "./pages/AllUsers";
 import { RoleGuard } from "@/components/RoleGuard";
-import Projects from "./pages/Projects";
-import CrmMessenger from "@/components/CrmMessenger";
 
-const queryClient = new QueryClient();
+const loadLayout = () => import("@/components/CrmLayout");
+const CrmLayout = lazy(() => loadLayout().then(module => ({ default: module.CrmLayout })));
+const Leads = lazy(sidebarPages["/leads"]);
+const Settings = lazy(sidebarPages["/settings"]);
+const AdminDashboard = lazy(sidebarPages["/admin"]);
+const TaskAssignment = lazy(sidebarPages["/admin/tasks"]);
+const TeamRoles = lazy(() => import("./pages/TeamRoles"));
+const Profile = lazy(sidebarPages["/profile"]);
+const MyTasks = lazy(sidebarPages["/my-tasks"]);
+const TeamTaskReport = lazy(() => import("./pages/TeamTaskReport"));
+const BroadcastNotifications = lazy(() => import("./pages/BroadcastNotifications"));
+const EmployeeDirectory = lazy(() => import("./pages/EmployeeDirectory"));
+const Auth = lazy(() => import("./pages/Auth"));
+const NotFound = lazy(() => import("./pages/NotFound"));
+const AllUsers = lazy(sidebarPages["/admin/users"]);
+const Projects = lazy(sidebarPages["/projects"]);
+
+const NON_RETRYABLE_ERROR_CODES = new Set(["PGRST205", "PGRST116", "42P01", "42501"]);
+
+function createWorkspaceClient() {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: (failureCount, error) => {
+          const err = error as { code?: string; status?: number } | null;
+          if (err?.code && NON_RETRYABLE_ERROR_CODES.has(String(err.code))) return false;
+          if (typeof err?.status === "number" && err.status >= 400 && err.status < 500) return false;
+          return failureCount < 1;
+        },
+        staleTime: 30_000,
+        refetchOnWindowFocus: false,
+      },
+    },
+  });
+  // Realtime merges already preserve references to unchanged lead rows.
+  queryClient.setQueryDefaults(["global_leads_cache"], { structuralSharing: false });
+  return queryClient;
+}
 
 const adminRoles = ["admin"] as const;
 
 function ProtectedRoutes() {
   const { user, loading } = useAuth();
 
-  // ⚡ TURANT LOAD: Background prefetch projects as soon as CRM loads
+  const roleQuery = useUserRoles();
+  const { pathname } = useLocation();
+  const userId = user?.id;
   useEffect(() => {
-    if (!user) return;
-    queryClient.prefetchQuery({
-      queryKey: ["projects"],
-      staleTime: 10 * 60 * 1000,
-      queryFn: async () => {
-        const { data, error } = await supabase
-          .from("projects")
-          .select("id, project_id, lead_id, name, brand_name, project_type, project_value, start_date, expected_launch_date, project_manager, current_stage, completion_percentage, status, priority, client_address, client_phone, client_email, image_url, product_category, products_to_launch, product_category_note, created_at, updated_at")
-          .order("created_at", { ascending: false });
-        if (!error && data) {
-          try {
-            localStorage.setItem("banega_projects_cache", JSON.stringify(data));
-          } catch (e) {}
-        }
-        return data || [];
-      },
-    });
-  }, [user]);
+    if (!userId) return;
+    void loadLayout().catch(() => { /* React.lazy can retry on navigation. */ });
+    preloadSidebarPage(pathname === "/" ? "/leads" : pathname.startsWith("/projects/") ? "/projects" : pathname);
+  }, [userId, pathname]);
 
-  if (loading) {
+  if (loading || (user && roleQuery.isLoading)) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
         <div className="animate-spin h-8 w-8 border-4 border-primary border-t-transparent rounded-full" />
@@ -67,35 +68,33 @@ function ProtectedRoutes() {
     );
   }
 
-  if (!user) return <Landing />;
+  if (!user) return <Auth />;
+  if (roleQuery.isError) return <div role="alert" className="p-6">Could not verify account access. <button className="text-primary underline" onClick={() => roleQuery.refetch()}>Retry</button></div>;
+  const roles = roleQuery.data ?? [];
+  if (!canOpenCrmPage(roles, pathname)) return <Navigate to="/leads" replace />;
 
   return (
-    <CrmLayout>
-      <Routes>
-        <Route path="/" element={<Navigate to="/leads" replace />} />
-        <Route path="/leads" element={<Leads />} />
-        <Route path="/contacts" element={<Contacts />} />
-        <Route path="/holidays" element={<Holidays />} />
-        <Route path="/helpdesk" element={<Helpdesk />} />
-        <Route path="/projects" element={<Projects />} />
-        <Route path="/projects/:projectId" element={<Projects />} />
-        <Route path="/projects/:projectId/:tabName" element={<Projects />} />
-        <Route path="/messenger" element={<CrmMessenger />} />
-        <Route path="/quotations" element={<Quotations />} />
-        <Route path="/profile" element={<Profile />} />
-        <Route path="/my-tasks" element={<MyTasks />} />
-        <Route path="/team-tasks" element={<RoleGuard allowed={[...adminRoles]}><TeamTaskReport /></RoleGuard>} />
-        <Route path="/digilocker" element={<DigiLocker />} />
-        <Route path="/reports" element={<Reports />} />
-        <Route path="/settings" element={<Settings />} />
-        <Route path="/admin" element={<RoleGuard allowed={[...adminRoles]}><AdminDashboard /></RoleGuard>} />
-        <Route path="/admin/tasks" element={<RoleGuard allowed={[...adminRoles]}><TaskAssignment /></RoleGuard>} />
-        <Route path="/admin/users" element={<RoleGuard allowed={[...adminRoles]}><AllUsers /></RoleGuard>} />
-        <Route path="/admin/roles" element={<RoleGuard allowed={[...adminRoles]}><TeamRoles /></RoleGuard>} />
-        <Route path="/admin/notifications" element={<RoleGuard allowed={[...adminRoles]}><BroadcastNotifications /></RoleGuard>} />
-        <Route path="/admin/employees" element={<RoleGuard allowed={[...adminRoles]}><EmployeeDirectory /></RoleGuard>} />
-        <Route path="*" element={<NotFound />} />
-      </Routes>
+    <CrmLayout key={user.id + ":" + roles.slice().sort().join(",")} roles={roles}>
+      <Suspense fallback={<div role="status" className="p-6 text-muted-foreground">Loading...</div>}>
+        <Routes>
+          <Route path="/" element={<Navigate to="/leads" replace />} />
+          <Route path="/leads" element={<Leads />} />
+          <Route path="/projects" element={<Projects />} />
+          <Route path="/projects/:projectId" element={<Projects />} />
+          <Route path="/projects/:projectId/:tabName" element={<Projects />} />
+          <Route path="/profile" element={<Profile />} />
+          <Route path="/my-tasks" element={<MyTasks />} />
+          <Route path="/team-tasks" element={<RoleGuard allowed={[...adminRoles]}><TeamTaskReport /></RoleGuard>} />
+          <Route path="/settings" element={<Settings />} />
+          <Route path="/admin" element={<RoleGuard allowed={[...adminRoles]}><AdminDashboard /></RoleGuard>} />
+          <Route path="/admin/tasks" element={<RoleGuard allowed={[...adminRoles]}><TaskAssignment /></RoleGuard>} />
+          <Route path="/admin/users" element={<RoleGuard allowed={[...adminRoles]}><AllUsers /></RoleGuard>} />
+          <Route path="/admin/roles" element={<RoleGuard allowed={[...adminRoles]}><TeamRoles /></RoleGuard>} />
+          <Route path="/admin/notifications" element={<RoleGuard allowed={[...adminRoles]}><BroadcastNotifications /></RoleGuard>} />
+          <Route path="/admin/employees" element={<RoleGuard allowed={[...adminRoles]}><EmployeeDirectory /></RoleGuard>} />
+          <Route path="*" element={<NotFound />} />
+        </Routes>
+      </Suspense>
     </CrmLayout>
   );
 }
@@ -107,21 +106,26 @@ function AuthRoute() {
   return <Auth />;
 }
 
+function WorkspaceRoutes() {
+  const { user } = useAuth();
+  const queryClient = useMemo(createWorkspaceClient, [user?.id]);
+  return (
+    <QueryClientProvider key={user?.id ?? "guest"} client={queryClient}>
+      <Suspense fallback={<div role="status" className="p-6 text-muted-foreground">Opening workspace…</div>}>
+        <Routes>
+          <Route path="/auth" element={<AuthRoute />} />
+          <Route path="/reset-password" element={<Auth recovery />} />
+          <Route path="/*" element={<ProtectedRoutes />} />
+        </Routes>
+      </Suspense>
+    </QueryClientProvider>
+  );
+}
+
 const App = () => (
-  <QueryClientProvider client={queryClient}>
-    <TooltipProvider>
-      <Toaster />
-      <Sonner />
-      <BrowserRouter>
-        <AuthProvider>
-          <Routes>
-            <Route path="/auth" element={<AuthRoute />} />
-            <Route path="/*" element={<ProtectedRoutes />} />
-          </Routes>
-        </AuthProvider>
-      </BrowserRouter>
-    </TooltipProvider>
-  </QueryClientProvider>
+  <BrowserRouter future={{ v7_startTransition: true }}>
+    <AuthProvider><WorkspaceRoutes /></AuthProvider>
+  </BrowserRouter>
 );
 
 export default App;

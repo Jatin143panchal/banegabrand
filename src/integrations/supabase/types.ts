@@ -631,6 +631,12 @@ export type Database = {
       }
       leads: {
         Row: {
+          assign_date: string | null
+          lost_date: string | null
+          lost_reason: string | null
+          temperature: string | null
+          in_shared_pool: boolean | null
+          claimed_from_pool: boolean | null
           address: string | null
           assigned_to: string | null
           budget: string | null
@@ -654,6 +660,12 @@ export type Database = {
           value: number | null
         }
         Insert: {
+          assign_date?: string | null
+          lost_date?: string | null
+          lost_reason?: string | null
+          temperature?: string | null
+          in_shared_pool?: boolean | null
+          claimed_from_pool?: boolean | null
           address?: string | null
           assigned_to?: string | null
           budget?: string | null
@@ -677,6 +689,12 @@ export type Database = {
           value?: number | null
         }
         Update: {
+          assign_date?: string | null
+          lost_date?: string | null
+          lost_reason?: string | null
+          temperature?: string | null
+          in_shared_pool?: boolean | null
+          claimed_from_pool?: boolean | null
           address?: string | null
           assigned_to?: string | null
           budget?: string | null
@@ -1034,17 +1052,868 @@ export type Database = {
         }
         Relationships: []
       }
+      agreements: {
+        Row: {
+          agreement_type: string
+          created_at: string
+          file_url: string | null
+          id: string
+          project_id: string
+          sent_date: string | null
+          signed_date: string | null
+          signed_file_url: string | null
+          status: string
+          title: string
+          updated_at: string
+        }
+        Insert: {
+          agreement_type: string
+          created_at?: string
+          file_url?: string | null
+          id?: string
+          project_id: string
+          sent_date?: string | null
+          signed_date?: string | null
+          signed_file_url?: string | null
+          status?: string
+          title: string
+          updated_at?: string
+        }
+        Update: {
+          agreement_type?: string
+          created_at?: string
+          file_url?: string | null
+          id?: string
+          project_id?: string
+          sent_date?: string | null
+          signed_date?: string | null
+          signed_file_url?: string | null
+          status?: string
+          title?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "agreements_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      client_communications: {
+        Row: {
+          attachment_url: string | null
+          communication_date: string
+          communication_type: string
+          id: string
+          message: string | null
+          next_followup_date: string | null
+          project_id: string
+          subject: string | null
+          user_id: string | null
+        }
+        Insert: {
+          attachment_url?: string | null
+          communication_date?: string
+          communication_type: string
+          id?: string
+          message?: string | null
+          next_followup_date?: string | null
+          project_id: string
+          subject?: string | null
+          user_id?: string | null
+        }
+        Update: {
+          attachment_url?: string | null
+          communication_date?: string
+          communication_type?: string
+          id?: string
+          message?: string | null
+          next_followup_date?: string | null
+          project_id?: string
+          subject?: string | null
+          user_id?: string | null
+        }
+        Relationships: []
+      }
+      communications: {
+        Row: {
+          communication_type: string
+          created_at: string
+          id: string
+          message: string | null
+          project_id: string
+          user_id: string | null
+        }
+        Insert: {
+          communication_type: string
+          created_at?: string
+          id?: string
+          message?: string | null
+          project_id: string
+          user_id?: string | null
+        }
+        Update: {
+          communication_type?: string
+          created_at?: string
+          id?: string
+          message?: string | null
+          project_id?: string
+          user_id?: string | null
+        }
+        Relationships: []
+      }
+      departments: {
+        Row: {
+          created_at: string
+          id: string
+          name: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          name: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          name?: string
+        }
+        Relationships: []
+      }
+      employees: {
+        Row: {
+          avatar_url: string | null
+          created_at: string
+          department: string
+          email: string
+          id: string
+          is_active: boolean
+          name: string
+          role: string
+        }
+        Insert: {
+          avatar_url?: string | null
+          created_at?: string
+          department?: string
+          email: string
+          id?: string
+          is_active?: boolean
+          name: string
+          role?: string
+        }
+        Update: {
+          avatar_url?: string | null
+          created_at?: string
+          department?: string
+          email?: string
+          id?: string
+          is_active?: boolean
+          name?: string
+          role?: string
+        }
+        Relationships: []
+      }
+      internal_messages: {
+        Row: {
+          created_at: string
+          id: string
+          is_read: boolean
+          message: string
+          receiver_email: string
+          sender_email: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          is_read?: boolean
+          message: string
+          receiver_email: string
+          sender_email: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          is_read?: boolean
+          message?: string
+          receiver_email?: string
+          sender_email?: string
+        }
+        Relationships: []
+      }
+      it_team_members: {
+        Row: {
+          active: boolean
+          created_at: string
+          email: string
+          id: string
+          name: string
+          role: string | null
+        }
+        Insert: {
+          active?: boolean
+          created_at?: string
+          email: string
+          id?: string
+          name: string
+          role?: string | null
+        }
+        Update: {
+          active?: boolean
+          created_at?: string
+          email?: string
+          id?: string
+          name?: string
+          role?: string | null
+        }
+        Relationships: []
+      }
+      manufacturing_tracker: {
+        Row: {
+          completion_date: string | null
+          created_at: string
+          file_url: string | null
+          id: string
+          project_id: string
+          remarks: string | null
+          responsible_person: string | null
+          stage: string
+          start_date: string | null
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          completion_date?: string | null
+          created_at?: string
+          file_url?: string | null
+          id?: string
+          project_id: string
+          remarks?: string | null
+          responsible_person?: string | null
+          stage: string
+          start_date?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          completion_date?: string | null
+          created_at?: string
+          file_url?: string | null
+          id?: string
+          project_id?: string
+          remarks?: string | null
+          responsible_person?: string | null
+          stage?: string
+          start_date?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      payments: {
+        Row: {
+          amount: number
+          created_at: string
+          due_date: string | null
+          id: string
+          invoice_number: string | null
+          milestone: string
+          paid_date: string | null
+          payment_mode: string | null
+          payment_type: string
+          project_id: string
+          status: string
+        }
+        Insert: {
+          amount: number
+          created_at?: string
+          due_date?: string | null
+          id?: string
+          invoice_number?: string | null
+          milestone: string
+          paid_date?: string | null
+          payment_mode?: string | null
+          payment_type: string
+          project_id: string
+          status?: string
+        }
+        Update: {
+          amount?: number
+          created_at?: string
+          due_date?: string | null
+          id?: string
+          invoice_number?: string | null
+          milestone?: string
+          paid_date?: string | null
+          payment_mode?: string | null
+          payment_type?: string
+          project_id?: string
+          status?: string
+        }
+        Relationships: []
+      }
+      project_departments: {
+        Row: {
+          created_at: string
+          department_id: string
+          department_type: string | null
+          due_date: string | null
+          id: string
+          manager_email: string | null
+          manager_name: string | null
+          name: string
+          notes: string | null
+          progress: number
+          project_id: string
+          start_date: string | null
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          department_id: string
+          department_type?: string | null
+          due_date?: string | null
+          id?: string
+          manager_email?: string | null
+          manager_name?: string | null
+          name: string
+          notes?: string | null
+          progress?: number
+          project_id: string
+          start_date?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          department_id?: string
+          department_type?: string | null
+          due_date?: string | null
+          id?: string
+          manager_email?: string | null
+          manager_name?: string | null
+          name?: string
+          notes?: string | null
+          progress?: number
+          project_id?: string
+          start_date?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      project_documents: {
+        Row: {
+          created_at: string
+          file_name: string
+          file_size: number | null
+          file_type: string | null
+          file_url: string
+          folder: string
+          id: string
+          project_id: string
+          uploaded_by: string | null
+          version: number
+        }
+        Insert: {
+          created_at?: string
+          file_name: string
+          file_size?: number | null
+          file_type?: string | null
+          file_url: string
+          folder: string
+          id?: string
+          project_id: string
+          uploaded_by?: string | null
+          version?: number
+        }
+        Update: {
+          created_at?: string
+          file_name?: string
+          file_size?: number | null
+          file_type?: string | null
+          file_url?: string
+          folder?: string
+          id?: string
+          project_id?: string
+          uploaded_by?: string | null
+          version?: number
+        }
+        Relationships: []
+      }
+      project_notes: {
+        Row: {
+          content: string
+          created_at: string
+          created_by: string | null
+          created_by_email: string | null
+          id: string
+          note_type: string
+          project_id: string
+          title: string | null
+          updated_at: string
+        }
+        Insert: {
+          content: string
+          created_at?: string
+          created_by?: string | null
+          created_by_email?: string | null
+          id?: string
+          note_type: string
+          project_id: string
+          title?: string | null
+          updated_at?: string
+        }
+        Update: {
+          content?: string
+          created_at?: string
+          created_by?: string | null
+          created_by_email?: string | null
+          id?: string
+          note_type?: string
+          project_id?: string
+          title?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      project_stages: {
+        Row: {
+          completion_date: string | null
+          created_at: string
+          id: string
+          project_id: string
+          remarks: string | null
+          stage_name: string
+          stage_order: number
+          start_date: string | null
+          status: string
+        }
+        Insert: {
+          completion_date?: string | null
+          created_at?: string
+          id?: string
+          project_id: string
+          remarks?: string | null
+          stage_name: string
+          stage_order: number
+          start_date?: string | null
+          status?: string
+        }
+        Update: {
+          completion_date?: string | null
+          created_at?: string
+          id?: string
+          project_id?: string
+          remarks?: string | null
+          stage_name?: string
+          stage_order?: number
+          start_date?: string | null
+          status?: string
+        }
+        Relationships: []
+      }
+      project_tasks: {
+        Row: {
+          assigned_at: string | null
+          assigned_by: string | null
+          assigned_by_email: string | null
+          assigned_to: string | null
+          assigned_to_email: string | null
+          assigned_to_name: string | null
+          completion_date: string | null
+          created_at: string
+          department: string | null
+          department_id: string | null
+          description: string | null
+          due_date: string | null
+          employee_remarks: string | null
+          id: string
+          priority: string
+          project_id: string
+          stage_id: string | null
+          start_date: string | null
+          status: string
+          task_name: string
+          updated_at: string | null
+        }
+        Insert: {
+          assigned_at?: string | null
+          assigned_by?: string | null
+          assigned_by_email?: string | null
+          assigned_to?: string | null
+          assigned_to_email?: string | null
+          assigned_to_name?: string | null
+          completion_date?: string | null
+          created_at?: string
+          department?: string | null
+          department_id?: string | null
+          description?: string | null
+          due_date?: string | null
+          employee_remarks?: string | null
+          id?: string
+          priority?: string
+          project_id: string
+          stage_id?: string | null
+          start_date?: string | null
+          status?: string
+          task_name: string
+          updated_at?: string | null
+        }
+        Update: {
+          assigned_at?: string | null
+          assigned_by?: string | null
+          assigned_by_email?: string | null
+          assigned_to?: string | null
+          assigned_to_email?: string | null
+          assigned_to_name?: string | null
+          completion_date?: string | null
+          created_at?: string
+          department?: string | null
+          department_id?: string | null
+          description?: string | null
+          due_date?: string | null
+          employee_remarks?: string | null
+          id?: string
+          priority?: string
+          project_id?: string
+          stage_id?: string | null
+          start_date?: string | null
+          status?: string
+          task_name?: string
+          updated_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "project_tasks_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      projects: {
+        Row: {
+          brand_name: string | null
+          client_address: string | null
+          client_email: string | null
+          client_phone: string | null
+          completion_percentage: number
+          created_at: string
+          current_stage: string
+          expected_launch_date: string | null
+          id: string
+          image_url: string | null
+          lead_id: string | null
+          name: string
+          priority: string
+          product_category: string | null
+          product_category_note: string | null
+          products_to_launch: number | null
+          project_id: string
+          project_manager: string | null
+          project_type: string | null
+          project_value: number | null
+          start_date: string | null
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          brand_name?: string | null
+          client_address?: string | null
+          client_email?: string | null
+          client_phone?: string | null
+          completion_percentage?: number
+          created_at?: string
+          current_stage?: string
+          expected_launch_date?: string | null
+          id?: string
+          image_url?: string | null
+          lead_id?: string | null
+          name: string
+          priority?: string
+          product_category?: string | null
+          product_category_note?: string | null
+          products_to_launch?: number | null
+          project_id: string
+          project_manager?: string | null
+          project_type?: string | null
+          project_value?: number | null
+          start_date?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          brand_name?: string | null
+          client_address?: string | null
+          client_email?: string | null
+          client_phone?: string | null
+          completion_percentage?: number
+          created_at?: string
+          current_stage?: string
+          expected_launch_date?: string | null
+          id?: string
+          image_url?: string | null
+          lead_id?: string | null
+          name?: string
+          priority?: string
+          product_category?: string | null
+          product_category_note?: string | null
+          products_to_launch?: number | null
+          project_id?: string
+          project_manager?: string | null
+          project_type?: string | null
+          project_value?: number | null
+          start_date?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      task_assignments: {
+        Row: {
+          assigned_by_email: string | null
+          assignee_email: string
+          created_at: string
+          id: string
+          notification_sent: boolean
+          notified_at: string | null
+          status: string
+          task_id: string
+        }
+        Insert: {
+          assigned_by_email?: string | null
+          assignee_email: string
+          created_at?: string
+          id?: string
+          notification_sent?: boolean
+          notified_at?: string | null
+          status?: string
+          task_id: string
+        }
+        Update: {
+          assigned_by_email?: string | null
+          assignee_email?: string
+          created_at?: string
+          id?: string
+          notification_sent?: boolean
+          notified_at?: string | null
+          status?: string
+          task_id?: string
+        }
+        Relationships: []
+      }
+      task_comments: {
+        Row: {
+          comment: string
+          created_at: string
+          created_by_email: string | null
+          id: string
+          task_id: string
+        }
+        Insert: {
+          comment: string
+          created_at?: string
+          created_by_email?: string | null
+          id?: string
+          task_id: string
+        }
+        Update: {
+          comment?: string
+          created_at?: string
+          created_by_email?: string | null
+          id?: string
+          task_id?: string
+        }
+        Relationships: []
+      }
+      task_history: {
+        Row: {
+          action_type: string
+          changed_by_email: string | null
+          created_at: string
+          id: string
+          message: string | null
+          new_value: string | null
+          old_value: string | null
+          task_id: string
+        }
+        Insert: {
+          action_type: string
+          changed_by_email?: string | null
+          created_at?: string
+          id?: string
+          message?: string | null
+          new_value?: string | null
+          old_value?: string | null
+          task_id: string
+        }
+        Update: {
+          action_type?: string
+          changed_by_email?: string | null
+          created_at?: string
+          id?: string
+          message?: string | null
+          new_value?: string | null
+          old_value?: string | null
+          task_id?: string
+        }
+        Relationships: []
+      }
+      task_remarks: {
+        Row: {
+          created_at: string
+          created_by_email: string | null
+          created_by_name: string | null
+          id: string
+          remark: string
+          task_id: string
+        }
+        Insert: {
+          created_at?: string
+          created_by_email?: string | null
+          created_by_name?: string | null
+          id?: string
+          remark: string
+          task_id: string
+        }
+        Update: {
+          created_at?: string
+          created_by_email?: string | null
+          created_by_name?: string | null
+          id?: string
+          remark?: string
+          task_id?: string
+        }
+        Relationships: []
+      }
+      task_subtasks: {
+        Row: {
+          assigned_to_email: string | null
+          assigned_to_name: string | null
+          created_at: string
+          id: string
+          note: string | null
+          status: string
+          tag: string | null
+          task_id: string
+          title: string
+          updated_at: string | null
+        }
+        Insert: {
+          assigned_to_email?: string | null
+          assigned_to_name?: string | null
+          created_at?: string
+          id?: string
+          note?: string | null
+          status?: string
+          tag?: string | null
+          task_id: string
+          title: string
+          updated_at?: string | null
+        }
+        Update: {
+          assigned_to_email?: string | null
+          assigned_to_name?: string | null
+          created_at?: string
+          id?: string
+          note?: string | null
+          status?: string
+          tag?: string | null
+          task_id?: string
+          title?: string
+          updated_at?: string | null
+        }
+        Relationships: []
+      }
+      tasks: {
+        Row: {
+          assigned_to: string | null
+          created_at: string
+          due_date: string | null
+          id: string
+          project_id: string
+          status: string
+          task_name: string
+        }
+        Insert: {
+          assigned_to?: string | null
+          created_at?: string
+          due_date?: string | null
+          id?: string
+          project_id: string
+          status?: string
+          task_name: string
+        }
+        Update: {
+          assigned_to?: string | null
+          created_at?: string
+          due_date?: string | null
+          id?: string
+          project_id?: string
+          status?: string
+          task_name?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tasks_project_id_fkey"
+            columns: ["project_id"]
+            isOneToOne: false
+            referencedRelation: "projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
     }
     Views: {
-      [_ in never]: never
+      employee_lead_directory: {
+        Row: Database["public"]["Views"]["employee_directory"]["Row"] & { assigned_leads: number }
+        Relationships: []
+      }
+      employee_directory: {
+        Row: Database["public"]["Tables"]["profiles"]["Row"] & { primary_role: string; search_text: string }
+        Relationships: []
+      }
     }
     Functions: {
+      employee_assigned_lead_totals: {
+        Args: Record<PropertyKey, never>
+        Returns: Record<string, number>
+      }
+      crm_dashboard_summary: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          total_leads: number; assigned_leads: number; active_leads: number; no_go_leads: number; done_leads: number
+          open_deals: number; pipeline: number; won_revenue: number; total_tasks: number; completed_tasks: number
+          by_employee: Record<string, { total: number; completed: number }>
+        }
+      }
+      employee_followup_counts: {
+        Args: { _day: string }
+        Returns: { employee_id: string; total: number }[]
+      }
+      decide_lead_assignment: {
+        Args: { _recipient: string; _ids: string[]; _day: string; _expected: number; _action: string }
+        Returns: number
+      }
+      finish_followup_call: {
+        Args: { _lead_id: string; _expected_date: string; _outcome: string; _note: string; _next_date: string | null }
+        Returns: undefined
+      }
       has_role: {
         Args: {
           _role: Database["public"]["Enums"]["app_role"]
           _user_id: string
         }
         Returns: boolean
+      }
+      update_employee: {
+        Args: { _user_id: string; _profile: Json; _role?: Database["public"]["Enums"]["app_role"] }
+        Returns: undefined
       }
       set_user_primary_role: {
         Args: {
@@ -1056,7 +1925,7 @@ export type Database = {
     }
     Enums: {
       activity_type: "call" | "email" | "meeting" | "task" | "note"
-      app_role: "admin" | "user" | "owner" | "hr_manager" | "tl" | "employee"
+      app_role: "admin" | "user" | "owner" | "hr_manager" | "tl" | "employee" | "telecaller"
       deal_stage:
         | "prospecting"
         | "proposal"
@@ -1192,7 +2061,7 @@ export const Constants = {
   public: {
     Enums: {
       activity_type: ["call", "email", "meeting", "task", "note"],
-      app_role: ["admin", "user", "owner", "hr_manager", "tl", "employee"],
+      app_role: ["admin", "user", "owner", "hr_manager", "tl", "employee", "telecaller"],
       deal_stage: [
         "prospecting",
         "proposal",

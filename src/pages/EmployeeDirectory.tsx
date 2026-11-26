@@ -1,17 +1,19 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
-import { useIsAdmin } from "@/hooks/useAdmin";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { useAuth } from "@/contexts/AuthContext";
+import { useIsAdmin, useUserRoles } from "@/hooks/useAdmin";
+import { canManageTargetAccount, formatRoleLabel, formatStatusLabel } from "@/lib/roles";
+import { Card, CardContent } from "@/components/ui/card";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { toast } from "sonner";
-import { Loader2, Pencil, Bell, Eye } from "lucide-react";
+import { Loader2, Pencil, Bell, Eye, Search } from "lucide-react";
 
 interface Profile { id: string; user_id: string; display_name: string | null; avatar_url: string | null; }
 interface Role { user_id: string; role: string; }
@@ -21,9 +23,13 @@ interface WeeklyReport { id: string; user_id: string; week_start: string; summar
 interface Activity { id: string; user_id: string; assigned_to: string | null; title: string; task_status: string; due_date: string | null; }
 
 export default function EmployeeDirectory() {
+  const { user } = useAuth();
   const { data: isAdmin = false } = useIsAdmin();
+  const { data: callerRoles = [] } = useUserRoles();
   const canView = isAdmin;
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
   const [selected, setSelected] = useState<Profile | null>(null);
@@ -33,24 +39,38 @@ export default function EmployeeDirectory() {
   const [tasks, setTasks] = useState<Activity[]>([]);
   const [editName, setEditName] = useState("");
   const [editOpen, setEditOpen] = useState(false);
+  const [savingName, setSavingName] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifTitle, setNotifTitle] = useState("");
   const [notifMsg, setNotifMsg] = useState("");
+  const [sendingNotif, setSendingNotif] = useState(false);
+
+  const loadDirectory = async () => {
+    setLoading(true);
+    setLoadError(null);
+    const [p, r] = await Promise.all([
+      supabase.from("profiles").select("id,user_id,display_name,avatar_url"),
+      supabase.from("user_roles").select("user_id, role"),
+    ]);
+    if (p.error || r.error) {
+      setLoadError((p.error || r.error)?.message || "Could not load employee directory.");
+    } else {
+      setProfiles((p.data ?? []) as Profile[]);
+      setRoles((r.data ?? []) as Role[]);
+    }
+    setLoading(false);
+  };
 
   useEffect(() => {
     if (!canView) { setLoading(false); return; }
-    (async () => {
-      const [p, r] = await Promise.all([
-        supabase.from("profiles").select("*"),
-        supabase.from("user_roles").select("user_id, role"),
-      ]);
-      setProfiles((p.data ?? []) as Profile[]);
-      setRoles((r.data ?? []) as Role[]);
-      setLoading(false);
-    })();
+    void loadDirectory();
   }, [canView]);
 
+  const detailRequest = useRef(0);
+  const [detailsLoading, setDetailsLoading] = useState(false);
   const openEmployee = async (p: Profile) => {
+    const request = ++detailRequest.current;
+    setDetailsLoading(true);
     setSelected(p);
     setEditName(p.display_name ?? "");
     const [a, d, w, t] = await Promise.all([
@@ -59,6 +79,10 @@ export default function EmployeeDirectory() {
       supabase.from("weekly_reports").select("*").eq("user_id", p.user_id).order("week_start", { ascending: false }).limit(12),
       supabase.from("activities").select("*").or(`assigned_to.eq.${p.user_id},user_id.eq.${p.user_id}`).order("created_at", { ascending: false }).limit(50),
     ]);
+    if (request !== detailRequest.current) return;
+    setDetailsLoading(false);
+    const error = a.error || d.error || w.error || t.error;
+    if (error) toast.error(error.message);
     setAttendance((a.data ?? []) as Attendance[]);
     setDaily((d.data ?? []) as DailyReport[]);
     setWeekly((w.data ?? []) as WeeklyReport[]);
@@ -66,39 +90,92 @@ export default function EmployeeDirectory() {
   };
 
   const saveName = async () => {
-    if (!selected) return;
-    const { error } = await supabase.from("profiles").update({ display_name: editName }).eq("user_id", selected.user_id);
-    if (error) return toast.error(error.message);
-    toast.success("Profile updated");
-    setProfiles(profiles.map(p => p.user_id === selected.user_id ? { ...p, display_name: editName } : p));
-    setSelected({ ...selected, display_name: editName });
-    setEditOpen(false);
+    const trimmed = editName.trim();
+    if (!selected || !trimmed || savingName) return;
+    const perm = canManageTargetAccount({
+      callerRoles,
+      callerUserId: user?.id,
+      targetUserId: selected.user_id,
+      targetRoles: roles.filter((r) => r.user_id === selected.user_id).map((r) => r.role),
+    });
+    if (!perm.allowed) {
+      return toast.error(perm.reason || "Only the Owner can edit Admin or Owner accounts.");
+    }
+    setSavingName(true);
+    try {
+      const { error } = await supabase.from("profiles").update({ display_name: trimmed }).eq("user_id", selected.user_id);
+      if (error) return toast.error(error.message);
+      toast.success("Profile updated");
+      setProfiles(profiles.map(p => p.user_id === selected.user_id ? { ...p, display_name: trimmed } : p));
+      setSelected({ ...selected, display_name: trimmed });
+      setEditOpen(false);
+    } finally {
+      setSavingName(false);
+    }
   };
 
   const sendNotification = async () => {
-    if (!selected || !notifTitle.trim()) return;
-    const { error } = await supabase.from("notifications").insert({
-      user_id: selected.user_id, title: notifTitle, message: notifMsg, type: "info",
-    });
-    if (error) return toast.error(error.message);
-    toast.success("Notification sent");
-    setNotifTitle(""); setNotifMsg(""); setNotifOpen(false);
+    if (!selected || !notifTitle.trim() || sendingNotif) return;
+    setSendingNotif(true);
+    try {
+      const { error } = await supabase.from("notifications").insert({
+        user_id: selected.user_id, title: notifTitle.trim(), message: notifMsg.trim() || null, type: "info",
+      });
+      if (error) return toast.error(error.message);
+      toast.success("Notification sent");
+      setNotifTitle(""); setNotifMsg(""); setNotifOpen(false);
+    } finally {
+      setSendingNotif(false);
+    }
   };
 
   const roleFor = (uid: string) => roles.find(r => r.user_id === uid)?.role ?? "employee";
+  const filteredProfiles = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return profiles;
+    return profiles.filter(p =>
+      (p.display_name || "").toLowerCase().includes(q) ||
+      formatRoleLabel(roleFor(p.user_id)).toLowerCase().includes(q)
+    );
+  }, [profiles, roles, search]);
 
   if (!canView) return <div className="p-8 text-center text-muted-foreground">Access restricted to Owner, Admin and HR.</div>;
   if (loading) return <div className="flex items-center justify-center h-64"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>;
+  if (loadError) {
+    return (
+      <div role="alert" className="p-6 text-sm text-destructive flex items-center gap-3">
+        <span>{loadError}</span>
+        <Button variant="outline" size="sm" onClick={() => void loadDirectory()}>Retry</Button>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Employee Directory</h1>
-        <p className="text-muted-foreground">{isOwnerOrAdmin ? "Full access — view & edit all employees" : "Read-only view of employee details & reports"}</p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Employee Directory</h1>
+          <p className="text-muted-foreground">{isAdmin ? "Full access — view & edit all employees" : "Read-only view of employee details & reports"}</p>
+        </div>
+        <div className="relative w-full sm:w-72">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search by name or role..."
+            className="pl-9"
+            aria-label="Search employees"
+          />
+        </div>
       </div>
 
+      {filteredProfiles.length === 0 ? (
+        <p className="text-sm text-muted-foreground text-center py-10">
+          {profiles.length === 0 ? "No employees found." : "No employees match your search."}
+        </p>
+      ) : (
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {profiles.map(p => (
+        {filteredProfiles.map(p => (
           <Card key={p.id} className="cursor-pointer hover:border-primary transition" onClick={() => openEmployee(p)}>
             <CardContent className="p-4 flex items-center gap-3">
               <Avatar className="h-12 w-12">
@@ -107,13 +184,14 @@ export default function EmployeeDirectory() {
               </Avatar>
               <div className="flex-1 min-w-0">
                 <p className="font-medium truncate">{p.display_name ?? "Unnamed"}</p>
-                <Badge variant="outline" className="mt-1 text-xs">{roleFor(p.user_id)}</Badge>
+                <Badge variant="outline" className="mt-1 text-xs">{formatRoleLabel(roleFor(p.user_id))}</Badge>
               </div>
               <Eye className="h-4 w-4 text-muted-foreground" />
             </CardContent>
           </Card>
         ))}
       </div>
+      )}
 
       <Dialog open={!!selected} onOpenChange={(o) => !o && setSelected(null)}>
         <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
@@ -127,15 +205,20 @@ export default function EmployeeDirectory() {
                   </Avatar>
                   <div className="flex-1">
                     <DialogTitle>{selected.display_name ?? "Unnamed"}</DialogTitle>
-                    <Badge variant="outline" className="mt-1">{roleFor(selected.user_id)}</Badge>
+                    <Badge variant="outline" className="mt-1">{formatRoleLabel(roleFor(selected.user_id))}</Badge>
                   </div>
                   <div className="flex gap-2">
-                    {isOwnerOrAdmin && (
+                    {isAdmin && canManageTargetAccount({
+                      callerRoles,
+                      callerUserId: user?.id,
+                      targetUserId: selected.user_id,
+                      targetRoles: roles.filter((r) => r.user_id === selected.user_id).map((r) => r.role),
+                    }).allowed && (
                       <Button size="sm" variant="outline" onClick={() => setEditOpen(true)}>
                         <Pencil className="h-4 w-4 mr-1" /> Edit
                       </Button>
                     )}
-                    {isOwnerOrAdmin && (
+                    {isAdmin && (
                       <Button size="sm" onClick={() => setNotifOpen(true)}>
                         <Bell className="h-4 w-4 mr-1" /> Notify
                       </Button>
@@ -144,7 +227,7 @@ export default function EmployeeDirectory() {
                 </div>
               </DialogHeader>
 
-              <Tabs defaultValue="attendance">
+              {detailsLoading ? <p role="status">Loading employee details...</p> : <Tabs defaultValue="attendance">
                 <TabsList className="grid grid-cols-4 w-full">
                   <TabsTrigger value="attendance">Attendance</TabsTrigger>
                   <TabsTrigger value="daily">Daily</TabsTrigger>
@@ -157,7 +240,7 @@ export default function EmployeeDirectory() {
                     <div key={a.id} className="flex justify-between text-sm p-2 rounded bg-muted/50">
                       <span>{a.date}</span>
                       <span className="text-muted-foreground">{a.check_in ? new Date(a.check_in).toLocaleTimeString() : "—"} → {a.check_out ? new Date(a.check_out).toLocaleTimeString() : "—"}</span>
-                      <Badge variant="outline">{a.status}</Badge>
+                      <Badge variant="outline">{formatStatusLabel(a.status)}</Badge>
                     </div>
                   ))}
                 </TabsContent>
@@ -191,11 +274,11 @@ export default function EmployeeDirectory() {
                         <p className="font-medium">{t.title}</p>
                         {t.due_date && <p className="text-xs text-muted-foreground">Due {t.due_date}</p>}
                       </div>
-                      <Badge variant={t.task_status === "completed" ? "default" : "outline"}>{t.task_status}</Badge>
+                      <Badge variant={t.task_status === "completed" ? "default" : "outline"}>{formatStatusLabel(t.task_status)}</Badge>
                     </div>
                   ))}
                 </TabsContent>
-              </Tabs>
+              </Tabs>}
             </>
           )}
         </DialogContent>
@@ -209,8 +292,8 @@ export default function EmployeeDirectory() {
             <Input value={editName} onChange={(e) => setEditName(e.target.value)} />
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setEditOpen(false)}>Cancel</Button>
-            <Button onClick={saveName}>Save</Button>
+            <Button variant="outline" disabled={savingName} onClick={() => setEditOpen(false)}>Cancel</Button>
+            <Button disabled={!editName.trim() || savingName} onClick={saveName}>{savingName ? "Saving..." : "Save"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -223,8 +306,8 @@ export default function EmployeeDirectory() {
             <div><Label>Message</Label><Textarea value={notifMsg} onChange={(e) => setNotifMsg(e.target.value)} rows={4} /></div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setNotifOpen(false)}>Cancel</Button>
-            <Button onClick={sendNotification}>Send</Button>
+            <Button variant="outline" disabled={sendingNotif} onClick={() => setNotifOpen(false)}>Cancel</Button>
+            <Button disabled={!notifTitle.trim() || sendingNotif} onClick={sendNotification}>{sendingNotif ? "Sending..." : "Send"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

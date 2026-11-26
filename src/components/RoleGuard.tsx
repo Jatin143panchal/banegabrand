@@ -1,7 +1,6 @@
 import { Navigate } from "react-router-dom";
 import { useHasRole, AppRole } from "@/hooks/useAdmin";
 import { Loader2 } from "lucide-react";
-import { useUserRoles } from "@/hooks/useAdmin";
 
 interface RoleGuardProps {
   allowed: AppRole[];
@@ -10,8 +9,7 @@ interface RoleGuardProps {
 }
 
 export function RoleGuard({ allowed, children, fallback = "/" }: RoleGuardProps) {
-  const { data: roles = [], isLoading } = useUserRoles();
-  const { data: hasAccess = false } = useHasRole(...allowed);
+  const { data: hasAccess = false, isLoading } = useHasRole(...allowed);
 
   if (isLoading) {
     return (

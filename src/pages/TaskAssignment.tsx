@@ -1,3 +1,4 @@
+import { LeadAssignmentReview, type AssignmentRequest } from "@/components/LeadAssignmentReview";
 import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -8,22 +9,54 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { useAllProfiles, useAdminQuery } from "@/hooks/useAdmin";
+import { useAllProfiles } from "@/hooks/useAdmin";
 import { useAuth } from "@/contexts/AuthContext";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { Plus, UserCheck, Loader2 } from "lucide-react";
 
-interface Activity { id: string; title: string; type: string; description: string | null; assigned_to: string | null; completed: boolean | null; due_date: string | null; contact_name: string | null; created_at: string; }
-interface Lead { id: string; name: string; status: string; assigned_to: string | null; business_status: string | null; value: number | null; }
 interface Profile { id: string; user_id: string; display_name: string | null; }
+
+const pageSize = 25;
+
+function PageControls({ page, hasNext, onPage, label }: {
+  page: number; hasNext: boolean; onPage: (page: number) => void; label: string;
+}) {
+  if (!page && !hasNext) return null;
+  return <nav aria-label={label + " pages"} className="mt-3 flex items-center justify-end gap-3">
+    <Button variant="outline" size="sm" disabled={!page} aria-label={"Previous " + label + " page"} onClick={() => onPage(page - 1)}>Previous</Button>
+    <span className="text-sm">Page {page + 1}</span>
+    <Button variant="outline" size="sm" disabled={!hasNext} aria-label={"Next " + label + " page"} onClick={() => onPage(page + 1)}>Next</Button>
+  </nav>;
+}
 
 export default function TaskAssignment() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const { data: profiles = [], isLoading: pl } = useAllProfiles();
-  const { data: activities = [], isLoading: al } = useAdminQuery<Activity>("activities");
-  const { data: leads = [], isLoading: ll } = useAdminQuery<Lead>("leads");
+  const [leadPage, setLeadPage] = useState(0);
+  const [taskPage, setTaskPage] = useState(0);
+  const leadQuery = useQuery({
+    queryKey: ["admin", "leads", "assignment", user?.id, leadPage],
+    queryFn: async ({ signal }) => {
+      const { data, error } = await supabase.from("leads").select("id,name,status,assigned_to,business_status")
+        .order("created_at", { ascending: false }).order("id").range(leadPage * pageSize, (leadPage + 1) * pageSize).abortSignal(signal);
+      if (error) throw error;
+      return data;
+    },
+  });
+  const taskQuery = useQuery({
+    queryKey: ["admin", "activities", "assignment", user?.id, taskPage],
+    queryFn: async ({ signal }) => {
+      const { data, error } = await supabase.from("activities").select("id,title,type,description,assigned_to,completed,due_date")
+        .order("created_at", { ascending: false }).order("id").range(taskPage * pageSize, (taskPage + 1) * pageSize).abortSignal(signal);
+      if (error) throw error;
+      return data;
+    },
+  });
+  const leads = (leadQuery.data ?? []).slice(0, pageSize);
+  const activities = (taskQuery.data ?? []).slice(0, pageSize);
+  const [assignment, setAssignment] = useState<AssignmentRequest | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [form, setForm] = useState({ title: "", type: "task", description: "", assigned_to: "", due_date: "", contact_name: "" });
 
@@ -35,24 +68,36 @@ export default function TaskAssignment() {
         completed: false,
       });
       if (error) throw error;
+      if (task.assigned_to) {
+        await supabase.from("notifications").insert({
+          user_id: task.assigned_to,
+          title: "New task assigned",
+          message: task.due_date ? `${task.title} (Due: ${task.due_date})` : task.title,
+          type: "info",
+        });
+        if (task.assigned_to === user?.id) {
+          window.dispatchEvent(new Event("crm:notifications-refresh"));
+        }
+      }
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["admin", "activities"] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin", "activities"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin", "dashboard-summary"] });
+    },
   });
 
-  const assignLead = useMutation({
-    mutationFn: async ({ id, assigned_to }: { id: string; assigned_to: string }) => {
-      const { error } = await supabase.from("leads").update({ assigned_to } as any).eq("id", id);
-      if (error) throw error;
-    },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["admin", "leads"] }),
-  });
 
   const updateBusinessStatus = useMutation({
     mutationFn: async ({ id, business_status }: { id: string; business_status: string }) => {
       const { error } = await supabase.from("leads").update({ business_status } as any).eq("id", id);
       if (error) throw error;
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["admin", "leads"] }),
+    onSuccess: () => {
+      queryClient.removeQueries({ queryKey: ["leads-last-full-sync"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin", "leads"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin", "dashboard-summary"] });
+      void queryClient.invalidateQueries({ queryKey: ["global_leads_cache"] });
+    },
   });
 
   const getProfileName = (userId: string | null) => {
@@ -75,7 +120,8 @@ export default function TaskAssignment() {
     setDialogOpen(false);
   };
 
-  if (pl || al || ll) return <div className="flex items-center justify-center h-64"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>;
+  if (leadQuery.isError || taskQuery.isError) return <div role="alert">Could not load assignments. <Button onClick={() => { void leadQuery.refetch(); void taskQuery.refetch(); }}>Retry</Button></div>;
+  if (pl || (taskQuery.isLoading && leadQuery.isLoading)) return <div className="flex items-center justify-center h-64"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>;
 
   return (
     <div className="space-y-6">
@@ -117,7 +163,15 @@ export default function TaskAssignment() {
         </Dialog>
       </div>
 
-      {/* Lead Assignment */}
+      <LeadAssignmentReview request={assignment} profiles={profiles as Profile[]} showCounts
+        onClose={() => setAssignment(null)} onSaved={assigned => {
+          if (assigned) {
+            queryClient.removeQueries({ queryKey: ["leads-last-full-sync"] });
+            void queryClient.invalidateQueries({ queryKey: ["admin", "leads"] });
+            void queryClient.invalidateQueries({ queryKey: ["admin", "dashboard-summary"] });
+            void queryClient.invalidateQueries({ queryKey: ["global_leads_cache"] });
+          }
+        }} />
       <Card>
         <CardHeader><CardTitle className="text-base">Lead Details & Assignment</CardTitle></CardHeader>
         <CardContent>
@@ -147,7 +201,7 @@ export default function TaskAssignment() {
                     </Select>
                   </TableCell>
                   <TableCell>
-                    <Select value={lead.assigned_to || ""} onValueChange={v => assignLead.mutate({ id: lead.id, assigned_to: v })}>
+                    <Select value={lead.assigned_to || ""} onValueChange={v => setAssignment({ recipient: v, ids: [lead.id] })}>
                       <SelectTrigger className="w-32 h-8"><SelectValue placeholder="Assign" /></SelectTrigger>
                       <SelectContent>
                         {(profiles as Profile[]).map(p => <SelectItem key={p.user_id} value={p.user_id}>{p.display_name || "Unknown"}</SelectItem>)}
@@ -162,10 +216,11 @@ export default function TaskAssignment() {
                 </TableRow>
               ))}
               {leads.length === 0 && (
-                <TableRow><TableCell colSpan={5} className="text-center text-sm text-muted-foreground py-8">No leads yet</TableCell></TableRow>
+                <TableRow><TableCell colSpan={5} className="text-center text-sm text-muted-foreground py-8">{leadQuery.isLoading ? "Loading leads..." : "No leads on this page"}</TableCell></TableRow>
               )}
             </TableBody>
           </Table>
+          <PageControls label="lead" page={leadPage} hasNext={(leadQuery.data?.length ?? 0) > pageSize} onPage={setLeadPage} />
         </CardContent>
       </Card>
 
@@ -194,10 +249,11 @@ export default function TaskAssignment() {
                 </TableRow>
               ))}
               {activities.length === 0 && (
-                <TableRow><TableCell colSpan={5} className="text-center text-sm text-muted-foreground py-8">No tasks yet</TableCell></TableRow>
+                <TableRow><TableCell colSpan={5} className="text-center text-sm text-muted-foreground py-8">{taskQuery.isLoading ? "Loading tasks..." : "No tasks on this page"}</TableCell></TableRow>
               )}
             </TableBody>
           </Table>
+          <PageControls label="task" page={taskPage} hasNext={(taskQuery.data?.length ?? 0) > pageSize} onPage={setTaskPage} />
         </CardContent>
       </Card>
     </div>

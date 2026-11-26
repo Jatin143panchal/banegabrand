@@ -459,8 +459,6 @@ export function generateProjectWelcomeEmailHtml(data: ProjectEmailData): string 
   `;
 }
 
-/**
- * Automatically triggers the welcome & process email to the client upon project creation.
 export interface DispatchEmailResult {
   success: boolean;
   provider?: string;
