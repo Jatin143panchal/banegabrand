@@ -3,6 +3,17 @@ import { useProjectRows, type ProjectDetailTable } from "@/hooks/useProjectRows"
 import { useIsAdmin } from "@/hooks/useAdmin";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { lazy, useState, useEffect, useRef, useMemo, useCallback, memo } from "react";
+import { ProjectOverviewSheet } from "@/components/ProjectOverviewSheet";
+import { ProjectDetailOverview } from "@/components/ProjectDetailOverview";
+import { ProjectDocumentsLinks } from "@/components/ProjectDocumentsLinks";
+import {
+  EMPTY_PROJECT_OVERVIEW_META,
+  PROJECT_OVERVIEW_NOTE_TITLE,
+  PROJECT_OVERVIEW_NOTE_TYPE,
+  parseProjectOverviewMeta,
+  serializeProjectOverviewMeta,
+  type ProjectOverviewMeta,
+} from "@/lib/projectOverview";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +24,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Progress } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -65,42 +77,88 @@ const TaskCalendarView = lazy(() => import("@/components/TaskCalendarView"));
 // ============================================================
 // Project Stages only (projects.current_stage) — order: Social Media → Development → Ecommerce
 const PROJECT_STAGES = [
-  // Social Media
+  // Social Media / Brand / Operation
+  { value: "docs", label: "Docs", icon: "", color: "#64748b" },
   { value: "brand_identity", label: "Brand Identity", icon: "", color: "#8b5cf6" },
   { value: "brand_name", label: "Brand Name", icon: "", color: "#a855f7" },
   { value: "logo", label: "Logo", icon: "", color: "#ec4899" },
   { value: "domain_registration", label: "Domain Registration", icon: "", color: "#3b82f6" },
   { value: "trademark", label: "Trademark", icon: "", color: "#10b981" },
   { value: "mockups", label: "Mockups", icon: "", color: "#f59e0b" },
+  { value: "dieline", label: "Dieline", icon: "", color: "#8b5cf6" },
   { value: "product_name", label: "Product Name", icon: "", color: "#f97316" },
+  { value: "packaging", label: "Packaging", icon: "", color: "#0ea5e9" },
+  { value: "sample", label: "Sample", icon: "", color: "#14b8a6" },
+  { value: "barcode", label: "Barcode", icon: "", color: "#6366f1" },
+  { value: "doc_by_bb", label: "Doc by BB", icon: "", color: "#10b981" },
+  { value: "doc_with_manufacturer", label: "Doc with Manufacturer", icon: "", color: "#f59e0b" },
   { value: "social_media_activation", label: "Social Media Activation", icon: "", color: "#06b6d4" },
   { value: "pr", label: "PR", icon: "", color: "#db2777" },
   // Development
   { value: "ui_ux", label: "UI / UX", icon: "", color: "#6366f1" },
-  { value: "shopify_theme", label: "Shopify Theme (Paid / Free)", icon: "", color: "#96bf48" },
-  { value: "mobile_view", label: "Mobile View", icon: "", color: "#0ea5e9" },
   { value: "payment_gateway", label: "Payment Gateway", icon: "", color: "#ef4444" },
   { value: "logistics_integration", label: "Logistics Integration", icon: "", color: "#f97316" },
-  { value: "account_creation", label: "Account Creation", icon: "", color: "#64748b" },
   { value: "qa_testing", label: "QA Testing", icon: "", color: "#22c55e" },
   { value: "live_website", label: "Live Website", icon: "", color: "#14b8a6" },
-  // Ecommerce
-  { value: "amazon_creation", label: "Amazon Account Creation", icon: "", color: "#ff9900" },
+  // Ecommerce & Marketing
   { value: "amazon_listing", label: "Amazon Listing", icon: "", color: "#ff9900" },
-  { value: "flipkart_creation", label: "Flipkart Account Creation", icon: "", color: "#2874f0" },
   { value: "flipkart_listing", label: "Flipkart Listing", icon: "", color: "#2874f0" },
-  // Marketing & Launch
-  { value: "brand_awareness", label: "Brand Awareness", icon: "", color: "#06b6d4" },
   { value: "adds_campaign_meta_ads", label: "Adds Campaign / Meta Ads", icon: "", color: "#8b5cf6" },
   { value: "launch", label: "Launch", icon: "", color: "#f97316" },
-  { value: "scale", label: "Scale", icon: "", color: "#ec4899" },
 ];
 
+const stagesByValue = (values: string[]) =>
+  values
+    .map((v) => PROJECT_STAGES.find((s) => s.value === v))
+    .filter((s): s is (typeof PROJECT_STAGES)[number] => Boolean(s));
+
 const STAGE_SECTIONS = [
-  { title: "Social Media", color: "text-purple-700", stages: PROJECT_STAGES.slice(0, 9) },
-  { title: "Development", color: "text-indigo-700", stages: PROJECT_STAGES.slice(9, 17) },
-  { title: "Ecommerce", color: "text-orange-700", stages: PROJECT_STAGES.slice(17, 21) },
-  { title: "Marketing & Launch", color: "text-rose-700", stages: PROJECT_STAGES.slice(21) },
+  {
+    key: "creative",
+    title: "Creative Department",
+    color: "text-pink-700",
+    stages: stagesByValue(["brand_identity", "logo", "mockups"]),
+  },
+  {
+    key: "operation",
+    title: "Operation Department",
+    color: "text-purple-700",
+    stages: stagesByValue([
+      "docs",
+      "brand_name",
+      "dieline",
+      "packaging",
+      "sample",
+      "barcode",
+      "doc_by_bb",
+      "doc_with_manufacturer",
+    ]),
+  },
+  {
+    key: "development",
+    title: "Development Department",
+    color: "text-indigo-700",
+    stages: stagesByValue([
+      "ui_ux",
+      "payment_gateway",
+      "logistics_integration",
+      "qa_testing",
+      "live_website",
+    ]),
+  },
+  {
+    key: "marketing",
+    title: "Marketing Department",
+    color: "text-rose-700",
+    stages: stagesByValue([
+      "social_media_activation",
+      "pr",
+      "amazon_listing",
+      "flipkart_listing",
+      "adds_campaign_meta_ads",
+      "launch",
+    ]),
+  },
 ];
 
 const PROJECT_COLUMNS = "id, project_id, lead_id, name, brand_name, project_type, project_value, start_date, expected_launch_date, project_manager, current_stage, completion_percentage, status, priority, client_address, client_phone, client_email, image_url, product_category, products_to_launch, product_category_note, created_at, updated_at";
@@ -109,7 +167,7 @@ const EMPTY_PROJECTS: Project[] = [];
 const PROJECT_STATUSES = [
   { value: "active", label: "Active", color: "#10b981" },
   { value: "on_hold", label: "On Hold", color: "#f59e0b" },
-  { value: "completed", label: "Completed", color: "#3b82f6" },
+  { value: "launch", label: "Launch", color: "#f97316" },
   { value: "cancelled", label: "Cancelled", color: "#ef4444" },
   { value: "refund", label: "Refund", color: "#a855f7" },
 ];
@@ -150,8 +208,8 @@ const MANUFACTURING_STAGES = [
   "Advanced Payment",
   "Sample",
   "Documentation",
-  "Production",
   "PKG Selection",
+  "Production",
   "Quality Check",
   "Dispatch",
   "Delivery"
@@ -372,7 +430,7 @@ function normalizeProjectStatus(status: string | null | undefined): string {
   const raw = String(status).trim().toLowerCase().replace(/[\s-]+/g, "_");
   if (raw === "hold" || raw === "onhold") return "on_hold";
   if (raw === "cancel" || raw === "canceled") return "cancelled";
-  if (raw === "complete" || raw === "done") return "completed";
+  if (raw === "complete" || raw === "done" || raw === "completed" || raw === "launched") return "launch";
   if (raw === "refunded" || raw === "refund_project") return "refund";
   return raw;
 }
@@ -690,8 +748,10 @@ const ProjectCard = memo(function ProjectCard({ project, onClick, onImageUpload,
       type === "drive_links" ||
       type === "communication" ||
       type === "stage_comment" ||
+      type === PROJECT_OVERVIEW_NOTE_TYPE ||
       title === "drive links" ||
       title === "project documentation" ||
+      title === PROJECT_OVERVIEW_NOTE_TITLE.toLowerCase() ||
       title.includes("onboarding email")
     ) {
       return null;
@@ -2458,11 +2518,23 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
   const projectImageInputRef = useRef<HTMLInputElement>(null);
   const editProjectImageInputRef = useRef<HTMLInputElement>(null);
 
-  // ── Top-level page switcher ──
+  // ── Top-level page switcher (controlled via Sidebar ?view=...) ──
+  const parseMainView = (raw: string | null): "projects" | "my_tasks" | "chat" | "task_calendar" | "task_assignment" | "schedule" => {
+    if (
+      raw === "my_tasks" ||
+      raw === "chat" ||
+      raw === "task_calendar" ||
+      raw === "task_assignment" ||
+      raw === "schedule"
+    ) {
+      return raw;
+    }
+    return "projects";
+  };
+
   const [mainView, setMainView] = useState<"projects" | "my_tasks" | "chat" | "task_calendar" | "task_assignment" | "schedule">(() => {
     if (typeof window !== "undefined") {
-      const view = new URLSearchParams(window.location.search).get("view");
-      if (view === "schedule") return "schedule";
+      return parseMainView(new URLSearchParams(window.location.search).get("view"));
     }
     return "projects";
   });
@@ -2477,9 +2549,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
   const [searchParams] = useSearchParams();
 
   useEffect(() => {
-    if (searchParams.get("view") === "schedule") {
-      setMainView("schedule");
-    }
+    setMainView(parseMainView(searchParams.get("view")));
   }, [searchParams]);
 
   const scheduleByProjectId = useMemo(() => {
@@ -2522,6 +2592,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
     queryClient.setQueryData<Project | null>(selectedKey, update);
   const [taskAssigneeFilter, setTaskAssigneeFilter] = useState("all");
   const [taskViewMode, setTaskViewMode] = useState<"list" | "dashboard">("list");
+  const [listDisplayMode, setListDisplayMode] = useState<"sheet" | "cards">("sheet");
   
   // Import/Export states
   const [importDialogOpen, setImportDialogOpen] = useState(false);
@@ -3672,7 +3743,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
     active: projects.filter((p: Project) => normalizeProjectStatus(p.status) === "active").length,
     onHold: projects.filter((p: Project) => normalizeProjectStatus(p.status) === "on_hold").length,
     cancelled: projects.filter((p: Project) => normalizeProjectStatus(p.status) === "cancelled").length,
-    completed: projects.filter((p: Project) => normalizeProjectStatus(p.status) === "completed").length,
+    launch: projects.filter((p: Project) => normalizeProjectStatus(p.status) === "launch").length,
     refund: projects.filter((p: Project) => normalizeProjectStatus(p.status) === "refund").length,
     totalValue: projects.reduce((sum: number, p: Project) => sum + (p.project_value || 0), 0),
   }), [projects]);
@@ -3731,7 +3802,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         .from("project_notes")
         .select("id, project_id, note_type, title, content, created_by, created_by_email, created_at, updated_at")
         .in("project_id", cardIds)
-        .not("note_type", "in", '("documentation","content_calendar","drive_links","communication","stage_comment")')
+        .not("note_type", "in", `("documentation","content_calendar","drive_links","communication","stage_comment","${PROJECT_OVERVIEW_NOTE_TYPE}")`)
         .order("updated_at", { ascending: false })
         .limit(1000);
       
@@ -3746,8 +3817,10 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
           type === "drive_links" ||
           type === "communication" ||
           type === "stage_comment" ||
+          type === PROJECT_OVERVIEW_NOTE_TYPE ||
           title === "drive links" ||
           title === "project documentation" ||
+          title === PROJECT_OVERVIEW_NOTE_TITLE.toLowerCase() ||
           title.includes("onboarding email")
         );
       };
@@ -3761,6 +3834,64 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       return result;
     },
   });
+
+  // Overview Sheet metadata + Drive Links + Live Stage Progress per project
+  const { data: overviewSheetData } = useQuery({
+    queryKey: ["project_overview_sheet_meta", cardIds],
+    enabled: mainView === "projects" && viewMode === "dashboard" && cardIds.length > 0,
+    staleTime: 5 * 60 * 1000,
+    gcTime: 30 * 60 * 1000,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      const [notesRes, stagesRes] = await Promise.all([
+        supabase
+          .from("project_notes")
+          .select("id, project_id, note_type, title, content, updated_at, created_at")
+          .in("project_id", cardIds)
+          .in("title", [PROJECT_OVERVIEW_NOTE_TITLE, "Drive Links"])
+          .order("updated_at", { ascending: false }),
+        supabase
+          .from("project_stages")
+          .select("project_id, stage_name, status")
+          .in("project_id", cardIds),
+      ]);
+      if (notesRes.error) throw notesRes.error;
+
+      const metaByProject: Record<string, ProjectOverviewMeta> = {};
+      const driveByProject: Record<string, string> = {};
+      for (const note of (notesRes.data || []) as ProjectNote[]) {
+        const parsedMeta = parseProjectOverviewMeta(note.content);
+        if (parsedMeta && !metaByProject[note.project_id]) {
+          metaByProject[note.project_id] = parsedMeta;
+        }
+        if ((note.note_type === "drive_links" || note.title === "Drive Links") && !driveByProject[note.project_id]) {
+          const items = parseProjectLinks(note.content);
+          if (items[0]?.url) {
+            driveByProject[note.project_id] = items[0].url;
+          }
+        }
+      }
+
+      const progressByProject: Record<string, number> = {};
+      if (!stagesRes.error && stagesRes.data) {
+        const stagesByProj: Record<string, { stage_name?: string | null; status?: string | null }[]> = {};
+        for (const st of stagesRes.data as { project_id: string; stage_name?: string | null; status?: string | null }[]) {
+          if (!stagesByProj[st.project_id]) stagesByProj[st.project_id] = [];
+          stagesByProj[st.project_id].push(st);
+        }
+        for (const [projId, stages] of Object.entries(stagesByProj)) {
+          if (stages.length > 0) {
+            progressByProject[projId] = computeStageCompletionPercent(stages);
+          }
+        }
+      }
+
+      return { metaByProject, driveByProject, progressByProject };
+    },
+  });
+  const overviewMetaByProject = overviewSheetData?.metaByProject || {};
+  const driveLinksByProject = overviewSheetData?.driveByProject || {};
+  const progressByProject = overviewSheetData?.progressByProject || {};
 
   // Track projects where onboarding email has been dispatched
   const { data: onboardingEmailSentProjects = new Set<string>() } = useQuery({
@@ -3885,8 +4016,10 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         type === "drive_links" ||
         type === "communication" ||
         type === "stage_comment" ||
+        type === PROJECT_OVERVIEW_NOTE_TYPE ||
         title === "drive links" ||
         title === "project documentation" ||
+        title === PROJECT_OVERVIEW_NOTE_TITLE.toLowerCase() ||
         title.includes("onboarding email")
       ) {
         return false;
@@ -3906,6 +4039,20 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       return tb - ta;
     });
   const lastNote = generalNotes[0] || null;
+  const selectedOverviewNote = useMemo(
+    () =>
+      notes.find(
+        (n) =>
+          n.note_type === PROJECT_OVERVIEW_NOTE_TYPE ||
+          n.title === PROJECT_OVERVIEW_NOTE_TITLE ||
+          Boolean(parseProjectOverviewMeta(n.content))
+      ) || null,
+    [notes]
+  );
+  const selectedOverviewMeta = useMemo(
+    () => (selectedOverviewNote ? parseProjectOverviewMeta(selectedOverviewNote.content) : null),
+    [selectedOverviewNote]
+  );
 
   useEffect(() => {
     const notesData = notesQuery.data;
@@ -4085,7 +4232,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         project_id: data.id,
         stage_name: stage.label,
         stage_order: index + 1,
-        status: index === 0 ? "in_progress" : "pending",
+        status: "pending",
       }));
 
       await supabase.from("project_stages").insert(stages);
@@ -4467,6 +4614,82 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
   };
 
   // Sync default Project Stages list onto older projects
+  const deleteProjectStage = async (stageLabel: string, stageValue: string, stageRowId?: string) => {
+    if (!selectedProject) return;
+    const confirmed = await confirmAction({
+      title: "Delete Stage?",
+      description: `Remove "${stageLabel}" from this project?`,
+      confirmText: "Delete",
+      variant: "destructive",
+    });
+    if (!confirmed) return;
+
+    try {
+      if (stageRowId) {
+        const { error } = await supabase.from("project_stages").delete().eq("id", stageRowId);
+        if (error) throw error;
+
+        const remaining = projectStages.filter((s) => s.id !== stageRowId);
+        const stagePercent = computeStageCompletionPercent(remaining);
+        await supabase
+          .from("projects")
+          .update({ completion_percentage: stagePercent, updated_at: new Date().toISOString() })
+          .eq("id", selectedProject.id);
+        setSelectedProject((prev) => (prev ? { ...prev, completion_percentage: stagePercent } : prev));
+        refreshSection(selectedProject.id, "project_stages");
+      }
+
+      const prevHidden = selectedOverviewMeta?.hidden_stages || [];
+      if (!prevHidden.includes(stageValue)) {
+        const nextMeta: ProjectOverviewMeta = {
+          ...EMPTY_PROJECT_OVERVIEW_META,
+          ...(selectedOverviewMeta || {}),
+          hidden_stages: [...prevHidden, stageValue],
+        };
+        const payload = {
+          project_id: selectedProject.id,
+          note_type: PROJECT_OVERVIEW_NOTE_TYPE,
+          title: PROJECT_OVERVIEW_NOTE_TITLE,
+          content: serializeProjectOverviewMeta(nextMeta),
+          updated_at: new Date().toISOString(),
+        };
+        if (selectedOverviewNote?.id) {
+          let { error } = await supabase.from("project_notes").update(payload).eq("id", selectedOverviewNote.id);
+          if (error && String(error.message || "").toLowerCase().includes("note_type")) {
+            const retry = await supabase
+              .from("project_notes")
+              .update({ ...payload, note_type: "general" })
+              .eq("id", selectedOverviewNote.id);
+            error = retry.error;
+          }
+          if (error) throw error;
+        } else {
+          let { error } = await supabase.from("project_notes").insert({
+            ...payload,
+            created_by: user?.email || null,
+            created_by_email: user?.email || null,
+          });
+          if (error && String(error.message || "").toLowerCase().includes("note_type")) {
+            const retry = await supabase.from("project_notes").insert({
+              ...payload,
+              note_type: "general",
+              created_by: user?.email || null,
+              created_by_email: user?.email || null,
+            });
+            error = retry.error;
+          }
+          if (error) throw error;
+        }
+        refreshSection(selectedProject.id, "project_notes");
+      }
+
+      refetch();
+      toast.success(`${stageLabel} deleted`);
+    } catch (error: any) {
+      toast.error(error?.message || "Failed to delete stage");
+    }
+  };
+
   const syncDefaultProjectStages = async () => {
     if (!selectedProject) return;
     try {
@@ -5898,7 +6121,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
             project_id: data.id,
             stage_name: stage.label,
             stage_order: index + 1,
-            status: index === 0 ? 'in_progress' : 'pending',
+            status: 'pending',
           }));
 
           await supabase.from('project_stages').insert(stages);
@@ -5934,81 +6157,15 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
     }
   };
 
-  // ── Top Navigation ──
+  // ── Schedule Dialog (navigation moved to Sidebar) ──
   const TopNav = (
-    <>
-      <div className="flex items-center gap-2 flex-wrap border-b pb-3">
-        <Button
-          variant={mainView === "projects" ? "default" : "outline"}
-          size="sm"
-          onClick={() => setMainView("projects")}
-        >
-          <FolderKanban className="h-4 w-4 mr-2" />
-          Projects
-        </Button>
-        <Button
-          variant={mainView === "my_tasks" ? "default" : "outline"}
-          size="sm"
-          onClick={() => setMainView("my_tasks")}
-        >
-          <ClipboardList className="h-4 w-4 mr-2" />
-          My Tasks
-          {myTaskStats.overdue > 0 && (
-            <Badge variant="destructive" className="ml-2 text-[10px] px-1.5 py-0">{myTaskStats.overdue}</Badge>
-          )}
-        </Button>
-        <Button
-          variant={mainView === "task_calendar" ? "default" : "outline"}
-          size="sm"
-          onClick={() => setMainView("task_calendar")}
-        >
-          <CalendarRange className="h-4 w-4 mr-2" />
-          Calendar
-        </Button>
-        {isAdmin && (
-          <Button
-            variant={mainView === "task_assignment" ? "default" : "outline"}
-            size="sm"
-            onClick={() => setMainView("task_assignment")}
-          >
-            <UsersIcon className="h-4 w-4 mr-2" />
-            Assignment
-          </Button>
-        )}
-        <Button
-          variant={mainView === "chat" ? "default" : "outline"}
-          size="sm"
-          onClick={() => setMainView("chat")}
-        >
-          <MessageSquare className="h-4 w-4 mr-2" />
-          Team Chat
-          {chatUnread.length > 0 && (
-            <Badge variant="destructive" className="ml-2 text-[10px] px-1.5 py-0">{chatUnread.length}</Badge>
-          )}
-        </Button>
-        <Button
-          variant={mainView === "schedule" ? "default" : "outline"}
-          size="sm"
-          onClick={() => setMainView("schedule")}
-        >
-          <CalendarClock className="h-4 w-4 mr-2" />
-          Work Schedule
-          {dueWorkSchedulesCount > 0 && (
-            <Badge variant="destructive" className="ml-2 text-[10px] px-1.5 py-0">{dueWorkSchedulesCount}</Badge>
-          )}
-        </Button>
-        {isAdmin && (
-          <Badge variant="outline" className="ml-auto text-[10px]">👑 {ADMIN_DISPLAY_NAME} — Admin View</Badge>
-        )}
-      </div>
-      <ProjectWorkScheduleDialog
-        open={scheduleDialogOpen}
-        onOpenChange={setScheduleDialogOpen}
-        project={scheduleDialogProject}
-        initialSchedule={scheduleDialogInitial}
-        existingProjects={scheduleProjects}
-      />
-    </>
+    <ProjectWorkScheduleDialog
+      open={scheduleDialogOpen}
+      onOpenChange={setScheduleDialogOpen}
+      project={scheduleDialogProject}
+      initialSchedule={scheduleDialogInitial}
+      existingProjects={scheduleProjects}
+    />
   );
 
   // ── WORK SCHEDULE VIEW ──
@@ -6863,12 +7020,6 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            {onboardingEmailSentProjects.has(selectedProject.id) && (
-              <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 gap-1 text-xs hover:bg-emerald-100 font-medium">
-                <CheckCircle className="h-3.5 w-3.5 text-emerald-600" />
-                Already Sent
-              </Badge>
-            )}
             <Badge variant="outline" className="text-sm">
               {PROJECT_TYPES.find(t => t.value === selectedProject.project_type)?.icon || "📋"} 
               {selectedProject.project_type || "N/A"}
@@ -6876,25 +7027,11 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
             <ProjectPriorityBadge priority={selectedProject.priority || "medium"} />
             
             {isAdmin && (
-              <>
-                <Button size="sm" variant="outline" onClick={() => setTaskDialogOpen(true)}>
-                  <ClipboardList className="h-4 w-4 mr-2" />
-                  Add Task
-                </Button>
-                <Button size="sm" variant="outline" onClick={() => setManufacturingDialogOpen(true)}>
-                  <Package className="h-4 w-4 mr-2" />
-                  Manufacturing
-                </Button>
-              </>
+              <Button size="sm" variant="outline" onClick={() => setTaskDialogOpen(true)}>
+                <ClipboardList className="h-4 w-4 mr-2" />
+                Add Task
+              </Button>
             )}
-            <Button size="sm" variant="outline" onClick={() => setDocumentDialogOpen(true)}>
-              <FileText className="h-4 w-4 mr-2" />
-              Upload
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => setCommunicationDialogOpen(true)}>
-              <MessageSquare className="h-4 w-4 mr-2" />
-              Communicate
-            </Button>
             <Button size="sm" variant="outline" onClick={() => openAddNoteDialog("quick")}>
               <StickyNote className="h-4 w-4 mr-2" />
               Add Note
@@ -6952,54 +7089,6 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
             <span>Started: {selectedProject.start_date ? format(new Date(selectedProject.start_date), "dd MMM yyyy") : "N/A"}</span>
             <span>Launch: {selectedProject.expected_launch_date ? format(new Date(selectedProject.expected_launch_date), "dd MMM yyyy") : "N/A"}</span>
           </div>
-          {(() => {
-            const projSchedule = scheduleByProjectId[selectedProject.id];
-            const projAlert = projSchedule
-              ? getScheduleAlertStatus(projSchedule, crmToday(), selectedProject.status)
-              : null;
-            return (
-              <div className="flex items-center justify-between gap-2 pt-2 mt-2 border-t text-xs">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-medium text-foreground">Work Schedule:</span>
-                  {!projSchedule ? (
-                    <span className="text-muted-foreground">Not scheduled</span>
-                  ) : !projSchedule.workEnabled ? (
-                    <Badge variant="secondary" className="text-[10px]">No — Hold / Stopped</Badge>
-                  ) : (
-                    <>
-                      <Badge variant="outline" className="text-[10px]">
-                        Yes ({projSchedule.startDate || "?"} → {projSchedule.endDate || "?"})
-                      </Badge>
-                      {projAlert === "due_today" && (
-                        <Badge className="bg-amber-500 text-white text-[10px]">Ends Today</Badge>
-                      )}
-                      {projAlert === "overdue" && (
-                        <Badge variant="destructive" className="text-[10px]">End Date Passed</Badge>
-                      )}
-                    </>
-                  )}
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="h-7 text-xs"
-                  onClick={() => {
-                    setScheduleDialogProject({
-                      id: selectedProject.id,
-                      name: selectedProject.name,
-                      brand_name: selectedProject.brand_name,
-                    });
-                    setScheduleDialogInitial(projSchedule || null);
-                    setScheduleDialogOpen(true);
-                  }}
-                >
-                  <CalendarClock className="h-3.5 w-3.5 mr-1" />
-                  {projSchedule ? "Edit Schedule" : "Schedule Work"}
-                </Button>
-              </div>
-            );
-          })()}
         </div>
 
         {failedDetails.length > 0 && <div role="alert" className="flex items-center gap-3 text-sm">
@@ -7007,449 +7096,94 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
           <Button size="sm" variant="outline" onClick={() => failedDetails.forEach(query => void query.refetch())}>Retry</Button>
         </div>}
         <Tabs value={activeTab} onValueChange={handleTabChange}>
-          <TabsList className="grid grid-cols-2 md:grid-cols-5 lg:grid-cols-10 gap-2">
+          <TabsList className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2">
             <TabsTrigger value="overview">Overview</TabsTrigger>
-            <TabsTrigger value="departments">Departments</TabsTrigger>
             <TabsTrigger value="stages">Stages</TabsTrigger>
             <TabsTrigger value="tasks">Tasks</TabsTrigger>
             <TabsTrigger value="payments">Payments</TabsTrigger>
             <TabsTrigger value="manufacturing">Manufacturing</TabsTrigger>
             <TabsTrigger value="documents">Documents</TabsTrigger>
-            <TabsTrigger value="communication">Communication</TabsTrigger>
-            <TabsTrigger value="notes">Notes</TabsTrigger>
-            <TabsTrigger value="content_calendar">Content Calendar</TabsTrigger>
+            <TabsTrigger value="content_calendar">Social Media Calendar</TabsTrigger>
           </TabsList>
 
           <TabsContent value="overview" className="space-y-4 mt-4">
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-              {/* Left: Status / Stage / Value / Tasks */}
-              <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Card>
-                  <CardContent className="p-4 space-y-2">
-                    <p className="text-sm text-muted-foreground">Status</p>
-                    <Select
-                      value={normalizeProjectStatus(selectedProject.status) || selectedProject.status || "active"}
-                      onValueChange={async (v) => {
-                        try {
-                          const { error } = await supabase
-                            .from("projects")
-                            .update({ status: v, updated_at: new Date().toISOString() })
-                            .eq("id", selectedProject.id);
-                          if (error) throw error;
-                          setSelectedProject({ ...selectedProject, status: v });
-                          toast.success(`Status → ${getStatusLabel(v)}`);
-                          refetch();
-                        } catch (e: any) {
-                          toast.error(e.message || "Failed to update status");
-                        }
-                      }}
-                    >
-                      <SelectTrigger className="h-8 text-xs w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {PROJECT_STATUSES.map((s) => (
-                          <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </CardContent>
-                </Card>
-                <Card>
-                  <CardContent className="p-4 space-y-2">
-                    <p className="text-sm text-muted-foreground">Current Stage</p>
-                    <Select
-                      value={selectedProject.current_stage || "brand_identity"}
-                      onValueChange={async (v) => {
-                        try {
-                          const { error } = await supabase
-                            .from("projects")
-                            .update({ current_stage: v, updated_at: new Date().toISOString() })
-                            .eq("id", selectedProject.id);
-                          if (error) throw error;
-                          setSelectedProject({ ...selectedProject, current_stage: v });
-                          const meta = PROJECT_STAGES.find((s) => s.value === v);
-                          if (meta) {
-                            const order = PROJECT_STAGES.findIndex((s) => s.value === v) + 1;
-                            await upsertProjectStageStatus(meta.label, order, "in_progress", meta.value);
-                          }
-                          toast.success(`Stage → ${getStageLabel(v)}`);
-                          refetch();
-                        } catch (e: any) {
-                          toast.error(e.message || "Failed to update stage");
-                        }
-                      }}
-                    >
-                      <SelectTrigger className="h-8 text-xs w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {PROJECT_STAGES.map((s) => (
-                          <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </CardContent>
-                </Card>
-                <Card>
-                  <CardContent className="p-4">
-                    <p className="text-sm text-muted-foreground">Project Value</p>
-                    <p className="text-xl font-bold">{formatCurrency(selectedProject.project_value || 0)}</p>
-                  </CardContent>
-                </Card>
-                <Card>
-                  <CardContent className="p-4">
-                    <p className="text-sm text-muted-foreground">Tasks</p>
-                    <p className="text-xl font-bold">{projectTasks.filter(t => t.status === 'completed').length}/{projectTasks.length}</p>
-                  </CardContent>
-                </Card>
-              </div>
+            <ProjectDetailOverview
+              project={selectedProject}
+              overviewMeta={selectedOverviewMeta}
+              overviewNoteId={selectedOverviewNote?.id || null}
+              lastNote={lastNote}
+              notesHistory={generalNotes}
+              fallbackDriveLink={projectLinks[0]?.url || ""}
+              projectTasks={projectTasks}
+              tasksLoading={tasksQuery.isLoading}
+              paymentSummary={paymentSummary}
+              stages={PROJECT_STAGES}
+              statuses={PROJECT_STATUSES}
+              hasOnboardingEmailSent={onboardingEmailSentProjects.has(selectedProject.id)}
+              userEmail={user?.email || null}
+              formatCurrency={formatCurrency}
+              normalizeStatus={normalizeProjectStatus}
+              getStatusLabel={getStatusLabel}
+              getStageLabel={getStageLabel}
+              onProjectUpdated={(updated) => setSelectedProject(updated)}
+              onStageSync={async (stageValue) => {
+                const meta = PROJECT_STAGES.find((s) => s.value === stageValue);
+                if (meta) {
+                  const order = PROJECT_STAGES.findIndex((s) => s.value === stageValue) + 1;
+                  await upsertProjectStageStatus(meta.label, order, "in_progress", meta.value);
+                }
+              }}
+              onRefresh={() => {
+                refetch();
+                queryClient.invalidateQueries({ queryKey: ["project_overview_sheet_meta"] });
+              }}
+              onRefreshNotes={() => refreshSection(selectedProject.id, "project_notes")}
+              onAddTask={() => setTaskDialogOpen(true)}
+              onSendOnboardingEmail={async () => {
+                toast.loading("Sending onboarding Scope of Work email...", { id: "resend-process-mail" });
+                try {
+                  const pmInfo = parseProjectManagerInfo(selectedProject.project_manager);
+                  const { sendProjectCreatedEmail } = await import("@/services/emailService");
+                  const res = await sendProjectCreatedEmail({
+                    to: selectedProject.client_email!,
+                    clientName: selectedProject.name,
+                    brandName: selectedProject.brand_name || selectedProject.name,
+                    projectId: selectedProject.project_id,
+                    projectType: selectedProject.project_type,
+                    productCategory: selectedProject.product_category,
+                    productsToLaunch: selectedProject.products_to_launch,
+                    startDate: selectedProject.start_date,
+                    expectedLaunchDate: selectedProject.expected_launch_date,
+                    projectValue: selectedProject.project_value,
+                    clientPhone: selectedProject.client_phone,
+                    clientAddress: selectedProject.client_address,
+                    projectManager: pmInfo.name,
+                    projectManagerName: pmInfo.name,
+                    projectManagerEmail: pmInfo.email,
+                    projectManagerPhone: pmInfo.phone,
+                    projectDescription: selectedProject.product_category_note || undefined,
+                  });
 
-              {/* Right: Product Options */}
-              <Card className="border-primary/20 bg-primary/5 h-fit">
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-base flex items-center gap-2">
-                    <Package className="h-4 w-4 text-primary" />
-                    Product Options
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  <div className="space-y-1.5">
-                    <p className="text-xs text-muted-foreground font-medium">Product Category</p>
-                    <Select
-                      value={
-                        !selectedProject.product_category
-                          ? ""
-                          : PRODUCT_CATEGORIES.some((c) => c.value === selectedProject.product_category)
-                            ? selectedProject.product_category
-                            : "other"
-                      }
-                      onValueChange={async (v) => {
-                        try {
-                          const { error } = await supabase
-                            .from("projects")
-                            .update({ product_category: v, updated_at: new Date().toISOString() })
-                            .eq("id", selectedProject.id);
-                          if (error) throw error;
-                          setSelectedProject({ ...selectedProject, product_category: v });
-                          toast.success(`Product category → ${PRODUCT_CATEGORIES.find(c => c.value === v)?.label || v}`);
-                          refetch();
-                        } catch (e: any) {
-                          toast.error(e.message || "Failed to update product category");
-                        }
-                      }}
-                    >
-                      <SelectTrigger className="h-9 w-full">
-                        <SelectValue placeholder="Select product category" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {PRODUCT_CATEGORIES.map((c) => (
-                          <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    {(selectedProject.product_category === "other" ||
-                      (selectedProject.product_category &&
-                        !PRODUCT_CATEGORIES.some((c) => c.value === selectedProject.product_category))) && (
-                      <div className="mt-2 space-y-1">
-                        <p className="text-[11px] text-muted-foreground">Specify other category</p>
-                        <Input
-                          className="h-9"
-                          placeholder="e.g. Home Decor, Pet Care, Fashion..."
-                          defaultValue={
-                            selectedProject.product_category === "other"
-                              ? ""
-                              : (selectedProject.product_category || "")
-                          }
-                          key={`other-cat-${selectedProject.id}-${selectedProject.product_category}`}
-                          onBlur={async (e) => {
-                            const custom = e.target.value.trim();
-                            if (!custom) return;
-                            try {
-                              const { error } = await supabase
-                                .from("projects")
-                                .update({ product_category: custom, updated_at: new Date().toISOString() })
-                                .eq("id", selectedProject.id);
-                              if (error) throw error;
-                              setSelectedProject({ ...selectedProject, product_category: custom });
-                              toast.success(`Product category → ${custom}`);
-                              refetch();
-                            } catch (err: any) {
-                              toast.error(err.message || "Failed to save custom category");
-                            }
-                          }}
-                        />
-                      </div>
-                    )}
-                  </div>
+                  if (res.success) {
+                    await supabase.from("project_notes").insert({
+                      project_id: selectedProject.id,
+                      note_type: "communication",
+                      title: "Client Onboarding Email Dispatched",
+                      content: `Onboarding email with full 10-step Scope of Work & Deliverables dispatched to client at ${selectedProject.client_email}. Assigned PM: ${pmInfo.name} (${pmInfo.phone} / ${pmInfo.email}).`,
+                      created_by: user?.email || null,
+                      created_by_email: user?.email || null,
+                    });
 
-                  <div className="space-y-1.5">
-                    <p className="text-xs text-muted-foreground font-medium">How Many Products to Launch</p>
-                    <Select
-                      value={selectedProject.products_to_launch != null ? String(selectedProject.products_to_launch) : ""}
-                      onValueChange={async (v) => {
-                        try {
-                          const num = Number(v);
-                          const { error } = await supabase
-                            .from("projects")
-                            .update({ products_to_launch: num, updated_at: new Date().toISOString() })
-                            .eq("id", selectedProject.id);
-                          if (error) throw error;
-                          setSelectedProject({ ...selectedProject, products_to_launch: num });
-                          toast.success(`Products to launch → ${num}`);
-                          refetch();
-                        } catch (e: any) {
-                          toast.error(e.message || "Failed to update products to launch");
-                        }
-                      }}
-                    >
-                      <SelectTrigger className="h-9 w-full">
-                        <SelectValue placeholder="Select 1 to 10" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {PRODUCTS_TO_LAUNCH_OPTIONS.map((o) => (
-                          <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <p className="text-xs text-muted-foreground font-medium">
-                      Project Description
-                      <span className="block text-[10px] opacity-80 mt-0.5">
-                        (Scope of work, product details, requirements or special instructions)
-                      </span>
-                    </p>
-                    <Textarea
-                      value={selectedProject.product_category_note || ""}
-                      placeholder="Enter detailed project description, scope of work, client requirements..."
-                      className="min-h-[70px] text-sm"
-                      onChange={(e) =>
-                        setSelectedProject({
-                          ...selectedProject,
-                          product_category_note: e.target.value,
-                        })
-                      }
-                      onBlur={async (e) => {
-                        const note = e.target.value || null;
-                        try {
-                          const { error } = await supabase
-                            .from("projects")
-                            .update({
-                              product_category_note: note,
-                              updated_at: new Date().toISOString(),
-                            })
-                            .eq("id", selectedProject.id);
-                          if (error) throw error;
-                          setSelectedProject((prev) =>
-                            prev ? { ...prev, product_category_note: note } : prev
-                          );
-                          toast.success("Project description saved");
-                          refetch();
-                        } catch (err: any) {
-                          toast.error(err.message || "Failed to save project description");
-                        }
-                      }}
-                    />
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
-
-            {/* Last note */}
-            <Card className="border-amber-200 bg-amber-50/40">
-              <CardHeader className="pb-2">
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-lg flex items-center gap-2">
-                    <StickyNote className="h-5 w-5 text-amber-600" />
-                    Last Note
-                  </CardTitle>
-                  <Button size="sm" variant="outline" onClick={() => handleTabChange("notes")}>
-                    View all notes
-                  </Button>
-                </div>
-              </CardHeader>
-              <CardContent>
-                {lastNote ? (
-                  <div className="space-y-1">
-                    {lastNote.title && <p className="font-medium text-sm">{lastNote.title}</p>}
-                    <p className="text-sm text-muted-foreground whitespace-pre-wrap line-clamp-4">
-                      {(() => {
-                        const kit = lastNote.note_type === "brand_kit" ? parseBrandKit(lastNote.content) : null;
-                        const tracker = lastNote.note_type === "client_tracker" ? parseClientTracker(lastNote.content) : null;
-                        if (kit) return kit.fields.brand_name || kit.fields.tagline || "Brand Identity Kit";
-                        if (tracker) return tracker.fields.client_full_name || "Client Progress Tracker";
-                        return lastNote.content;
-                      })()}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {format(new Date(lastNote.updated_at || lastNote.created_at), "dd MMM yyyy, hh:mm a")}
-                      {lastNote.created_by_email || lastNote.created_by
-                        ? ` · ${lastNote.created_by_email || lastNote.created_by}`
-                        : ""}
-                    </p>
-                  </div>
-                ) : (
-                  <p className="text-sm text-muted-foreground">No notes yet. Add one from the Notes tab.</p>
-                )}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader><CardTitle className="text-lg">Client &amp; Project Manager Details</CardTitle></CardHeader>
-              <CardContent>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="flex items-center gap-2">
-                    <Phone className="h-4 w-4 text-muted-foreground" />
-                    <div>
-                      <p className="text-xs text-muted-foreground">Client Phone</p>
-                      <p className="text-sm font-medium">{selectedProject.client_phone || "Not added"}</p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Mail className="h-4 w-4 text-muted-foreground" />
-                    <div>
-                      <p className="text-xs text-muted-foreground">Client Email</p>
-                      <p className="text-sm font-medium">{selectedProject.client_email || "Not added"}</p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <MapPin className="h-4 w-4 text-muted-foreground" />
-                    <div>
-                      <p className="text-xs text-muted-foreground">Client Address</p>
-                      <p className="text-sm font-medium">{selectedProject.client_address || "Not added"}</p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <UserCog className="h-4 w-4 text-orange-600" />
-                    <div>
-                      <p className="text-xs text-muted-foreground">Project Manager</p>
-                      {(() => {
-                        const pm = parseProjectManagerInfo(selectedProject.project_manager);
-                        return (
-                          <p className="text-sm font-medium text-orange-600">
-                            {pm.name} • {pm.phone} ({pm.email})
-                          </p>
-                        );
-                      })()}
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between col-span-1 md:col-span-2 pt-2 border-t mt-1 flex-wrap gap-2">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <Mail className="h-4 w-4 text-primary" />
-                      <span className="text-xs text-muted-foreground">Onboarding Scope of Work Email:</span>
-                      {onboardingEmailSentProjects.has(selectedProject.id) && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                          <CheckCircle className="h-3.5 w-3.5 text-emerald-600" />
-                          Already Sent
-                        </span>
-                      )}
-                    </div>
-                    {selectedProject.client_email ? (
-                      <Button
-                        size="sm"
-                        variant={onboardingEmailSentProjects.has(selectedProject.id) ? "outline" : "default"}
-                        className="h-7 text-xs gap-1.5"
-                        onClick={async () => {
-                          toast.loading("Sending onboarding Scope of Work email...", { id: "resend-process-mail" });
-                          try {
-                            const pmInfo = parseProjectManagerInfo(selectedProject.project_manager);
-                            const { sendProjectCreatedEmail } = await import("@/services/emailService");
-                            const res = await sendProjectCreatedEmail({
-                              to: selectedProject.client_email!,
-                              clientName: selectedProject.name,
-                              brandName: selectedProject.brand_name || selectedProject.name,
-                              projectId: selectedProject.project_id,
-                              projectType: selectedProject.project_type,
-                              productCategory: selectedProject.product_category,
-                              productsToLaunch: selectedProject.products_to_launch,
-                              startDate: selectedProject.start_date,
-                              expectedLaunchDate: selectedProject.expected_launch_date,
-                              projectValue: selectedProject.project_value,
-                              clientPhone: selectedProject.client_phone,
-                              clientAddress: selectedProject.client_address,
-                              projectManager: pmInfo.name,
-                              projectManagerName: pmInfo.name,
-                              projectManagerEmail: pmInfo.email,
-                              projectManagerPhone: pmInfo.phone,
-                              projectDescription: selectedProject.product_category_note || undefined,
-                            });
-
-                            if (res.success) {
-                              // Log communication record in project notes
-                              await supabase.from("project_notes").insert({
-                                project_id: selectedProject.id,
-                                note_type: "communication",
-                                title: "Client Onboarding Email Dispatched",
-                                content: `Onboarding email with full 10-step Scope of Work & Deliverables dispatched to client at ${selectedProject.client_email}. Assigned PM: ${pmInfo.name} (${pmInfo.phone} / ${pmInfo.email}).`,
-                                created_by: user?.email || null,
-                                created_by_email: user?.email || null,
-                              });
-
-                              queryClient.invalidateQueries({ queryKey: ["onboarding_email_sent_projects"] });
-                              toast.success(`Onboarding Scope of Work email delivered to ${selectedProject.client_email}!`, { id: "resend-process-mail" });
-                            } else {
-                              toast.error(`Email delivery failed: ${res.error || "Check RESEND_API_KEY in .env"}`, { id: "resend-process-mail" });
-                            }
-                          } catch (err: any) {
-                            toast.error("Failed to send email: " + err.message, { id: "resend-process-mail" });
-                          }
-                        }}
-                      >
-                        <Mail className="h-3 w-3" />
-                        {onboardingEmailSentProjects.has(selectedProject.id) ? "Resend Onboarding Email" : "Send Onboarding Email"}
-                      </Button>
-                    ) : (
-                      <span className="text-xs text-muted-foreground italic">Add email address to trigger</span>
-                    )}
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader><CardTitle className="text-lg">Payment Summary</CardTitle></CardHeader>
-              <CardContent>
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                  <div><p className="text-sm text-muted-foreground">Total Client</p><p className="text-lg font-semibold">{formatCurrency(paymentSummary.totalClient)}</p></div>
-                  <div><p className="text-sm text-muted-foreground">Received</p><p className="text-lg font-semibold text-green-600">{formatCurrency(paymentSummary.received)}</p></div>
-                  <div><p className="text-sm text-muted-foreground">Pending</p><p className="text-lg font-semibold text-red-600">{formatCurrency(paymentSummary.pending)}</p></div>
-                  <div><p className="text-sm text-muted-foreground">Gross Profit</p><p className="text-lg font-semibold text-blue-600">{formatCurrency(paymentSummary.grossProfit)}</p></div>
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-lg">Recent Tasks</CardTitle>
-                  <Button size="sm" onClick={() => setTaskDialogOpen(true)}><Plus className="h-4 w-4 mr-2" />Add Task</Button>
-                </div>
-              </CardHeader>
-              <CardContent>
-                {tasksQuery.isLoading ? (
-                  <div className="flex justify-center py-4"><Loader2 className="h-6 w-6 animate-spin" /></div>
-                ) : (
-                  <div className="space-y-2">
-                    {projectTasks.filter(t => t.status !== 'completed').slice(0, 5).map(task => (
-                      <div key={task.id} className="flex items-center gap-3 py-2 border-b last:border-0">
-                        <div className={`w-2 h-2 rounded-full ${task.status === 'in_progress' ? 'bg-blue-500' : task.status === 'blocked' ? 'bg-red-500' : task.status === 'review' ? 'bg-yellow-500' : 'bg-gray-300'}`} />
-                        <span className="flex-1">{task.task_name}</span>
-                        {task.assigned_to_name && <span className="text-xs text-indigo-600">👤 {task.assigned_to_name}</span>}
-                        <span className="text-xs text-muted-foreground">{task.due_date ? format(new Date(task.due_date), "dd MMM") : "No due"}</span>
-                        <Badge variant="outline" className="text-xs">{task.status}</Badge>
-                      </div>
-                    ))}
-                    {projectTasks.filter(t => t.status !== 'completed').length === 0 && (
-                      <p className="text-center text-muted-foreground py-4">
-                        {projectTasks.length === 0 ? "No tasks yet" : "No open tasks — completed tasks are hidden here"}
-                      </p>
-                    )}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+                    queryClient.invalidateQueries({ queryKey: ["onboarding_email_sent_projects"] });
+                    toast.success(`Onboarding Scope of Work email delivered to ${selectedProject.client_email}!`, { id: "resend-process-mail" });
+                  } else {
+                    toast.error(`Email delivery failed: ${res.error || "Check RESEND_API_KEY in .env"}`, { id: "resend-process-mail" });
+                  }
+                } catch (err: any) {
+                  toast.error("Failed to send email: " + err.message, { id: "resend-process-mail" });
+                }
+              }}
+            />
           </TabsContent>
 
           <TabsContent value="departments" className="mt-4 space-y-4">
@@ -7615,10 +7349,6 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <CardTitle className="text-lg">Project Stages</CardTitle>
                   <div className="flex items-center gap-2">
-                    <Button size="sm" variant="outline" onClick={syncDefaultProjectStages}>
-                      <RefreshCw className="h-4 w-4 mr-2" />
-                      Load / Sync Stages
-                    </Button>
                     <Button size="sm" onClick={() => setStageDialogOpen(true)}>
                       <Plus className="h-4 w-4 mr-2" />Add Custom Stage
                     </Button>
@@ -7655,53 +7385,91 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
                     />
                   </div>
 
-                  {STAGE_SECTIONS.map((section) => (
-                    <div key={section.title} className="space-y-2">
-                      <p className={`text-sm font-semibold ${section.color} flex items-center gap-2`}>
-                        {section.title}
-                      </p>
-                      {section.stages.map((ps) => {
+                  <Tabs defaultValue="creative" className="w-full">
+                    <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full h-auto gap-1 p-1">
+                      {STAGE_SECTIONS.map((section) => {
+                        const doneCount = section.stages.filter((ps) => {
+                          const item = projectStages.find(
+                            (s) => s.stage_name === ps.label || s.stage_name?.toLowerCase() === ps.label.toLowerCase()
+                          );
+                          return item?.status === "completed";
+                        }).length;
+                        return (
+                          <TabsTrigger key={section.key} value={section.key} className="text-xs sm:text-sm py-2">
+                            <span>{section.title}</span>
+                            <Badge variant="secondary" className="ml-2 text-[10px] px-1.5 py-0">
+                              {doneCount}/{section.stages.length}
+                            </Badge>
+                          </TabsTrigger>
+                        );
+                      })}
+                    </TabsList>
+
+                    {STAGE_SECTIONS.map((section) => {
+                      const hiddenSet = new Set(selectedOverviewMeta?.hidden_stages || []);
+                      const visibleSectionStages = section.stages.filter((ps) => !hiddenSet.has(ps.value));
+                      return (
+                      <TabsContent key={section.key} value={section.key} className="space-y-2 mt-4">
+                        <p className={`text-sm font-semibold ${section.color} flex items-center gap-2`}>
+                          {section.title}
+                        </p>
+                        {visibleSectionStages.length === 0 && (
+                          <p className="text-sm text-muted-foreground py-6 text-center">
+                            No stages in this department.
+                          </p>
+                        )}
+                        {visibleSectionStages.map((ps) => {
                         const item = projectStages.find(
                           (s) => s.stage_name === ps.label || s.stage_name?.toLowerCase() === ps.label.toLowerCase()
                         );
                         const stageOrder = PROJECT_STAGES.findIndex((s) => s.value === ps.value) + 1;
+                        const isCompleted = item?.status === "completed";
                         return (
                           <div key={ps.value} className="border rounded-lg p-4 hover:bg-muted/30 transition-colors">
                             <div className="flex items-center justify-between gap-3 flex-wrap">
                               <div className="flex items-center gap-3 min-w-0">
-                                <div
-                                  className={`w-3 h-3 rounded-full shrink-0 ${
-                                    item?.status === "completed"
-                                      ? "bg-green-500"
-                                      : item?.status === "in_progress"
-                                      ? "bg-blue-500"
-                                      : item?.status === "blocked"
-                                      ? "bg-red-500"
-                                      : "bg-gray-300"
-                                  }`}
+                                <Checkbox
+                                  id={`stage-${ps.value}`}
+                                  checked={isCompleted}
+                                  onCheckedChange={(checked) =>
+                                    upsertProjectStageStatus(
+                                      ps.label,
+                                      stageOrder,
+                                      checked ? "completed" : "pending",
+                                      ps.value
+                                    )
+                                  }
                                 />
-                                <span className="font-medium">
+                                <label
+                                  htmlFor={`stage-${ps.value}`}
+                                  className={`font-medium cursor-pointer ${
+                                    isCompleted ? "line-through text-muted-foreground" : ""
+                                  }`}
+                                >
                                   {ps.label}
-                                </span>
+                                </label>
                               </div>
                               <div className="flex items-center gap-2">
-                                <Badge variant="outline" className="text-xs">
-                                  {item?.status || "pending"}
-                                </Badge>
-                                <Select
-                                  value={item?.status || "pending"}
-                                  onValueChange={(v) => upsertProjectStageStatus(ps.label, stageOrder, v, ps.value)}
+                                <Badge
+                                  variant="outline"
+                                  className={`text-xs ${
+                                    isCompleted
+                                      ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                                      : "text-muted-foreground"
+                                  }`}
                                 >
-                                  <SelectTrigger className="w-36 h-8 text-xs">
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    <SelectItem value="pending">Pending</SelectItem>
-                                    <SelectItem value="in_progress">In Progress</SelectItem>
-                                    <SelectItem value="completed">Completed</SelectItem>
-                                    <SelectItem value="blocked">Blocked</SelectItem>
-                                  </SelectContent>
-                                </Select>
+                                  {isCompleted ? "Completed" : "Not Completed"}
+                                </Badge>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                                  title={`Delete ${ps.label}`}
+                                  onClick={() => void deleteProjectStage(ps.label, ps.value, item?.id)}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
                               </div>
                             </div>
                             {item?.start_date && (
@@ -7759,8 +7527,10 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
                           </div>
                         );
                       })}
-                    </div>
-                  ))}
+                      </TabsContent>
+                      );
+                    })}
+                  </Tabs>
                 </div>
               </CardContent>
             </Card>
@@ -7772,24 +7542,6 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <CardTitle className="text-lg">Project Tasks</CardTitle>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <div className="flex items-center border rounded-md overflow-hidden">
-                      <Button
-                        variant={taskViewMode === "list" ? "default" : "ghost"}
-                        size="sm"
-                        className="h-8 rounded-none"
-                        onClick={() => setTaskViewMode("list")}
-                      >
-                        <List className="h-3.5 w-3.5 mr-1.5" />List
-                      </Button>
-                      <Button
-                        variant={taskViewMode === "dashboard" ? "default" : "ghost"}
-                        size="sm"
-                        className="h-8 rounded-none"
-                        onClick={() => setTaskViewMode("dashboard")}
-                      >
-                        <LayoutGrid className="h-3.5 w-3.5 mr-1.5" />Dashboard
-                      </Button>
-                    </div>
                     <Select value={taskAssigneeFilter} onValueChange={setTaskAssigneeFilter}>
                       <SelectTrigger className="w-44 h-8 text-xs"><SelectValue placeholder="Filter by assignee" /></SelectTrigger>
                       <SelectContent>
@@ -7805,8 +7557,6 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
               <CardContent>
                 {tasksQuery.isLoading ? (
                   <div className="flex justify-center py-8"><Loader2 className="h-8 w-8 animate-spin" /></div>
-                ) : taskViewMode === "dashboard" ? (
-                  <TaskDashboard tasks={filteredTasks} onStatusChange={updateTaskStatus} onDelete={deleteTask} />
                 ) : (
                   <div className="space-y-3">
                     {filteredTasks.map(task => (
@@ -7892,52 +7642,63 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
                   <div className="space-y-3">
                     {MANUFACTURING_STAGES.map((stage) => {
                       const item = manufacturing.find(m => m.stage === stage);
+                      const isCompleted = item?.status === 'completed';
                       return (
                         <div key={stage} className="border rounded-lg p-4 hover:bg-muted/30 transition-colors">
                           <div className="flex items-center justify-between">
                             <div className="flex items-center gap-3">
-                              <div className={`w-3 h-3 rounded-full ${
-                                item?.status === 'completed' ? 'bg-green-500' :
-                                item?.status === 'in_progress' ? 'bg-blue-500' :
-                                item?.status === 'blocked' ? 'bg-red-500' : 'bg-gray-300'
-                              }`} />
-                              <span className="font-medium">{stage}</span>
-                            </div>
-                            <div className="flex items-center gap-3">
-                              <Badge variant="outline" className="text-xs">
-                                {item?.status || 'pending'}
-                              </Badge>
-                              {item && (
-                                <Select 
-                                  value={item.status} 
-                                  onValueChange={async (v) => {
-                                    try {
+                              <Checkbox
+                                id={`mfg-${stage}`}
+                                checked={isCompleted}
+                                onCheckedChange={async (checked) => {
+                                  if (!selectedProject) return;
+                                  const nextStatus = checked ? 'completed' : 'pending';
+                                  try {
+                                    if (item) {
                                       const { error } = await supabase
                                         .from("manufacturing_tracker")
-                                        .update({ 
-                                          status: v,
-                                          ...(v === 'completed' ? { completion_date: new Date().toISOString() } : {})
+                                        .update({
+                                          status: nextStatus,
+                                          completion_date: checked ? new Date().toISOString() : null,
                                         })
                                         .eq("id", item.id);
                                       if (error) throw error;
-                                      toast.success("Status updated");
-                                      if (selectedProject) refreshSection(selectedProject.id, "manufacturing_tracker");
-                                    } catch (error: any) {
-                                      toast.error(error.message);
+                                    } else {
+                                      const { error } = await supabase
+                                        .from("manufacturing_tracker")
+                                        .insert({
+                                          project_id: selectedProject.id,
+                                          stage,
+                                          status: nextStatus,
+                                          completion_date: checked ? new Date().toISOString() : null,
+                                        });
+                                      if (error) throw error;
                                     }
-                                  }}
-                                >
-                                  <SelectTrigger className="w-32 h-7 text-xs">
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    <SelectItem value="pending">Pending</SelectItem>
-                                    <SelectItem value="in_progress">In Progress</SelectItem>
-                                    <SelectItem value="completed">Completed</SelectItem>
-                                    <SelectItem value="blocked">Blocked</SelectItem>
-                                  </SelectContent>
-                                </Select>
-                              )}
+                                    toast.success(`${stage} → ${checked ? 'Completed' : 'Pending'}`);
+                                    refreshSection(selectedProject.id, "manufacturing_tracker");
+                                  } catch (error: any) {
+                                    toast.error(error.message || "Failed to update stage");
+                                  }
+                                }}
+                              />
+                              <label
+                                htmlFor={`mfg-${stage}`}
+                                className={`font-medium cursor-pointer ${isCompleted ? 'line-through text-muted-foreground' : ''}`}
+                              >
+                                {stage}
+                              </label>
+                            </div>
+                            <div className="flex items-center gap-3">
+                              <Badge
+                                variant="outline"
+                                className={`text-xs ${
+                                  isCompleted
+                                    ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                                    : "text-muted-foreground"
+                                }`}
+                              >
+                                {isCompleted ? "Completed" : "Not Completed"}
+                              </Badge>
                               {item?.file_url && (
                                 <Button 
                                   variant="ghost" 
@@ -7979,256 +7740,17 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
           </TabsContent>
 
           <TabsContent value="documents" className="mt-4">
-            <div className="space-y-4">
-            <Card className="border-blue-200">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-lg flex items-center gap-2">
-                  <Link2 className="h-5 w-5 text-blue-600" />
-                  Drive / Social Links & Logins
-                </CardTitle>
-                <p className="text-xs text-muted-foreground">
-                  Store Google Drive, Instagram, and Amazon IDs/passwords here. Click a URL to open it in a new tab.
-                </p>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 p-3 border rounded-lg bg-muted/30">
-                  <div className="grid gap-1">
-                    <Label className="text-xs">Type</Label>
-                    <Select value={newLink.category} onValueChange={(v) => setNewLink({ ...newLink, category: v })}>
-                      <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        {LINK_CATEGORIES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="grid gap-1">
-                    <Label className="text-xs">Title</Label>
-                    <Input className="h-9" value={newLink.title} onChange={(e) => setNewLink({ ...newLink, title: e.target.value })} placeholder="e.g. Client Drive Folder" />
-                  </div>
-                  <div className="grid gap-1">
-                    <Label className="text-xs">URL / Drive link</Label>
-                    <Input className="h-9" value={newLink.url} onChange={(e) => setNewLink({ ...newLink, url: e.target.value })} placeholder="https://drive.google.com/..." />
-                  </div>
-                  <div className="grid gap-1">
-                    <Label className="text-xs">ID / Username / Email</Label>
-                    <Input className="h-9" value={newLink.username} onChange={(e) => setNewLink({ ...newLink, username: e.target.value })} placeholder="username or email" />
-                  </div>
-                  <div className="grid gap-1">
-                    <Label className="text-xs">Password</Label>
-                    <Input className="h-9" type="text" value={newLink.password} onChange={(e) => setNewLink({ ...newLink, password: e.target.value })} placeholder="password" />
-                  </div>
-                  <div className="grid gap-1">
-                    <Label className="text-xs">Note</Label>
-                    <Input className="h-9" value={newLink.note} onChange={(e) => setNewLink({ ...newLink, note: e.target.value })} placeholder="optional" />
-                  </div>
-                  <div className="sm:col-span-2 lg:col-span-3">
-                    <Button size="sm" onClick={addProjectLink} disabled={linkSaving}>
-                      {linkSaving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Plus className="h-4 w-4 mr-2" />}
-                      Add Link
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  {projectLinks.map((item) => {
-                    const href = toClickableUrl(item.url);
-                    const clickable = isUrlLike(item.url);
-                    return (
-                      <div key={item.id} className="border rounded-lg p-3 hover:bg-muted/30">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <Badge variant="outline">{item.category}</Badge>
-                              <span className="font-medium text-sm">{item.title || item.category}</span>
-                            </div>
-                            {item.url && (
-                              clickable ? (
-                                <a
-                                  href={href}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 text-sm text-blue-600 hover:underline break-all"
-                                >
-                                  <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                                  {item.url}
-                                </a>
-                              ) : (
-                                <p className="text-sm break-all">{item.url}</p>
-                              )
-                            )}
-                            <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
-                              {item.username && (
-                                <button type="button" className="hover:text-foreground" onClick={() => copyText(item.username, "ID")}>
-                                  ID: <span className="font-medium text-foreground">{item.username}</span>
-                                </button>
-                              )}
-                              {item.password && (
-                                <span className="inline-flex items-center gap-1">
-                                  Pass:
-                                  <span className="font-medium text-foreground">
-                                    {showPasswords[item.id] ? item.password : "••••••••"}
-                                  </span>
-                                  <button type="button" onClick={() => setShowPasswords((prev) => ({ ...prev, [item.id]: !prev[item.id] }))}>
-                                    {showPasswords[item.id] ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-                                  </button>
-                                  <button type="button" onClick={() => copyText(item.password, "Password")}>
-                                    <Copy className="h-3 w-3" />
-                                  </button>
-                                </span>
-                              )}
-                            </div>
-                            {item.note && <p className="text-xs text-muted-foreground">{item.note}</p>}
-                          </div>
-                          <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => deleteProjectLink(item.id)}>
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                  {projectLinks.length === 0 && (
-                    <p className="text-sm text-muted-foreground text-center py-4">
-                      No Drive / social links yet. Add one using the form above.
-                    </p>
-                  )}
-                </div>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardHeader>
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-lg">Documents</CardTitle>
-                  <Button size="sm" onClick={() => setDocumentDialogOpen(true)}>
-                    <Plus className="h-4 w-4 mr-2" />
-                    Upload
-                  </Button>
-                </div>
-              </CardHeader>
-              <CardContent>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {DOCUMENT_FOLDERS.map(folder => {
-                    const files = documents.filter(d => documentFolderAliases(folder).includes(d.folder));
-                    const draft = folderLinkDrafts[folder] || { title: "", url: "" };
-                    return (
-                      <div key={folder} className="border rounded-lg p-3 hover:bg-muted/30">
-                        <div className="flex items-center gap-2">
-                          <FolderKanban className="h-4 w-4 text-muted-foreground" />
-                          <span className="font-medium text-sm">{folder}</span>
-                          <Badge variant="outline" className="ml-auto text-xs">{files.length}</Badge>
-                        </div>
-                        <div className="mt-2 grid gap-1.5">
-                          <Input
-                            className="h-8 text-xs"
-                            placeholder="Link title (optional)"
-                            value={draft.title}
-                            onChange={(e) => setFolderLinkDrafts((prev) => ({
-                              ...prev,
-                              [folder]: { ...draft, title: e.target.value },
-                            }))}
-                          />
-                          <div className="flex gap-1.5">
-                            <Textarea
-                              rows={2}
-                              className="min-h-8 text-xs resize-none"
-                              placeholder="multiple links —   use comma or new line "
-                              value={draft.url}
-                              onChange={(e) => setFolderLinkDrafts((prev) => ({
-                                ...prev,
-                                [folder]: { ...draft, title: draft.title, url: e.target.value },
-                              }))}
-                            />
-                            <Button
-                              size="sm"
-                              className="h-8 shrink-0"
-                              disabled={folderLinkSaving === folder}
-                              onClick={() => addDocumentLink(folder)}
-                            >
-                              {folderLinkSaving === folder ? <Loader2 className="h-3 w-3 animate-spin" /> : <Link2 className="h-3 w-3" />}
-                            </Button>
-                          </div>
-                        </div>
-                        {files.length > 0 && (
-                          <div className="mt-2 space-y-1">
-                            {files.slice(0, 3).map(file => (
-                              <div key={file.id} className="flex items-center gap-2 text-xs group">
-                                {isDocumentLink(file) ? (
-                                  <Link2 className="h-3 w-3 text-blue-600 shrink-0" />
-                                ) : file.file_type?.startsWith('image/') ? (
-                                  <Image className="h-3 w-3 text-blue-500 shrink-0" />
-                                ) : (
-                                  <File className="h-3 w-3 text-muted-foreground shrink-0" />
-                                )}
-                                {isDocumentLink(file) ? (
-                                  <a
-                                    href={toClickableUrl(file.file_url)}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="truncate flex-1 text-blue-600 hover:underline"
-                                    title={file.file_url}
-                                  >
-                                    {file.file_name}
-                                  </a>
-                                ) : (
-                                  <span className="truncate flex-1">{file.file_name}</span>
-                                )}
-                                <button
-                                  type="button"
-                                  title="View"
-                                  onClick={() => window.open(file.file_url, "_blank", "noopener,noreferrer")}
-                                  className="opacity-70 hover:opacity-100 shrink-0"
-                                >
-                                  <Eye className="h-3 w-3 text-blue-500" />
-                                </button>
-                                {!isDocumentLink(file) && (
-                                <a
-                                  href={file.file_url}
-                                  download={file.file_name}
-                                  title="Download"
-                                  className="opacity-70 hover:opacity-100 shrink-0"
-                                >
-                                  <Download className="h-3 w-3 text-muted-foreground" />
-                                </a>
-                                )}
-                                <button
-                                  type="button"
-                                  title="Delete"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    deleteDocument(file);
-                                  }}
-                                  className="opacity-70 hover:opacity-100 shrink-0"
-                                >
-                                  <Trash2 className="h-3 w-3 text-red-500" />
-                                </button>
-                              </div>
-                            ))}
-                            {files.length > 3 && (
-                              <button
-                                type="button"
-                                className="text-xs text-primary hover:underline"
-                                onClick={() => { setActiveFolderView(folder); setFolderViewOpen(true); }}
-                              >
-                                +{files.length - 3} more — View all
-                              </button>
-                            )}
-                            {files.length <= 3 && files.length > 0 && (
-                              <button
-                                type="button"
-                                className="text-xs text-primary hover:underline"
-                                onClick={() => { setActiveFolderView(folder); setFolderViewOpen(true); }}
-                              >
-                                View all
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </CardContent>
-            </Card>
-            </div>
+            <ProjectDocumentsLinks
+              projectId={selectedProject.id}
+              overviewMeta={selectedOverviewMeta}
+              overviewNoteId={selectedOverviewNote?.id || null}
+              fallbackDriveLink={projectLinks[0]?.url || ""}
+              userEmail={user?.email || null}
+              onSaved={() => {
+                refreshSection(selectedProject.id, "project_notes");
+                queryClient.invalidateQueries({ queryKey: ["project_overview_sheet_meta"] });
+              }}
+            />
           </TabsContent>
 
           <TabsContent value="communication" className="mt-4">
@@ -8267,6 +7789,109 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
           </TabsContent>
 
           <TabsContent value="notes" className="mt-4 space-y-4">
+            <Card>
+              <CardHeader>
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div>
+                    <CardTitle className="text-lg flex items-center gap-2">
+                      <History className="h-5 w-5 text-primary" />
+                      Notes &amp; Project History
+                    </CardTitle>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Complete timeline of client calls, chats, updates, and project notes
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Button size="sm" onClick={() => openAddNoteDialog("quick")}>
+                      <Plus className="h-4 w-4 mr-2" />Add Note
+                    </Button>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent>
+                {(() => {
+                  const historyItems = [
+                    ...generalNotes.map((note) => ({
+                      kind: "note" as const,
+                      id: `note-${note.id}`,
+                      ts: new Date(note.updated_at || note.created_at).getTime(),
+                      note,
+                    })),
+                    ...communications.map((comm) => ({
+                      kind: "comm" as const,
+                      id: `comm-${comm.id}`,
+                      ts: new Date(comm.communication_date).getTime(),
+                      comm,
+                    })),
+                  ].sort((a, b) => b.ts - a.ts);
+
+                  if (historyItems.length === 0) {
+                    return <p className="text-center text-muted-foreground py-8">No notes or conversation history yet</p>;
+                  }
+
+                  return (
+                    <div className="space-y-3">
+                      {historyItems.map((entry) => {
+                        if (entry.kind === "note") {
+                          return (
+                            <NoteCard
+                              key={entry.id}
+                              note={entry.note}
+                              onEdit={openEditNoteDialog}
+                              onDelete={deleteNote}
+                            />
+                          );
+                        }
+                        const comm = entry.comm;
+                        return (
+                          <div
+                            key={entry.id}
+                            className="border rounded-lg p-3.5 border-l-4 bg-muted/20"
+                            style={{
+                              borderLeftColor:
+                                comm.communication_type === "call"
+                                  ? "#3b82f6"
+                                  : comm.communication_type === "email"
+                                  ? "#8b5cf6"
+                                  : comm.communication_type === "whatsapp"
+                                  ? "#25D366"
+                                  : comm.communication_type === "meeting"
+                                  ? "#f59e0b"
+                                  : comm.communication_type === "followup"
+                                  ? "#ef4444"
+                                  : "#94a3b8",
+                            }}
+                          >
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {comm.communication_type === "call" && <Phone className="h-4 w-4 text-blue-500" />}
+                              {comm.communication_type === "email" && <Mail className="h-4 w-4 text-purple-500" />}
+                              {comm.communication_type === "whatsapp" && <MessageSquare className="h-4 w-4 text-green-500" />}
+                              {comm.communication_type === "meeting" && <Calendar className="h-4 w-4 text-orange-500" />}
+                              {comm.communication_type === "followup" && <Bell className="h-4 w-4 text-red-500" />}
+                              {comm.communication_type === "comment" && <MessageSquare className="h-4 w-4 text-gray-500" />}
+                              <Badge variant="outline" className="text-[10px] uppercase">
+                                {comm.communication_type}
+                              </Badge>
+                              <span className="text-xs text-muted-foreground">
+                                {format(new Date(comm.communication_date), "dd MMM yyyy, hh:mm a")}
+                              </span>
+                            </div>
+                            {comm.subject && <p className="font-medium text-sm mt-1.5">{comm.subject}</p>}
+                            <p className="text-sm text-muted-foreground mt-1 whitespace-pre-wrap">{comm.message}</p>
+                            {comm.next_followup_date && (
+                              <p className="text-xs text-red-500 mt-1.5">
+                                Follow-up: {format(new Date(comm.next_followup_date), "dd MMM yyyy")}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </CardContent>
+            </Card>
+
             <Card className="border-primary/30">
               <CardHeader>
                 <div className="flex items-center justify-between">
@@ -8288,34 +7913,9 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
                 {docNoteEditing ? (
                   <Textarea value={docNoteContent} onChange={(e) => setDocNoteContent(e.target.value)} rows={8} placeholder="Project scope, requirements, links, credentials, notes for the team..." />
                 ) : (
-                  <p className="text-sm whitespace-pre-wrap">{documentationNote?.content || "test"}</p>
+                  <p className="text-sm whitespace-pre-wrap">{documentationNote?.content || "No documentation added yet."}</p>
                 )}
                 {documentationNote?.updated_at && <p className="text-xs text-muted-foreground mt-3">Last updated: {format(new Date(documentationNote.updated_at), "dd MMM yyyy, hh:mm a")}</p>}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <CardTitle className="text-lg">Notes</CardTitle>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <Button size="sm" variant="outline" onClick={() => openAddNoteDialog("client_tracker")}>
-                      <ClipboardList className="h-4 w-4 mr-2" />Add Client Tracker
-                    </Button>
-                    <Button size="sm" variant="outline" onClick={() => openAddNoteDialog("brand_kit")}>
-                      <Palette className="h-4 w-4 mr-2" />Add Brand Identity Kit
-                    </Button>
-                    <Button size="sm" onClick={() => openAddNoteDialog("quick")}>
-                      <Plus className="h-4 w-4 mr-2" />Add Note
-                    </Button>
-                  </div>
-                </div>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-3">
-                  {generalNotes.map(note => <NoteCard key={note.id} note={note} onEdit={openEditNoteDialog} onDelete={deleteNote} />)}
-                  {generalNotes.length === 0 && <p className="text-center text-muted-foreground py-8">No notes yet</p>}
-                </div>
               </CardContent>
             </Card>
           </TabsContent>
@@ -8692,7 +8292,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
             <DialogHeader><DialogTitle>Add New Stage</DialogTitle></DialogHeader>
             <div className="space-y-4 py-4">
               <div className="grid gap-2"><Label>Stage Name *</Label><Input value={newStage.stage_name} onChange={(e) => setNewStage({ ...newStage, stage_name: e.target.value })} placeholder="Enter stage name" /></div>
-              <div className="grid gap-2"><Label>Status</Label><Select value={newStage.status} onValueChange={(v) => setNewStage({ ...newStage, status: v })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="pending">Pending</SelectItem><SelectItem value="in_progress">In Progress</SelectItem><SelectItem value="completed">Completed</SelectItem></SelectContent></Select></div>
+              <div className="grid gap-2"><Label>Status</Label><Select value={newStage.status === "completed" ? "completed" : "pending"} onValueChange={(v) => setNewStage({ ...newStage, status: v })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="pending">Not Completed</SelectItem><SelectItem value="completed">Completed</SelectItem></SelectContent></Select></div>
             </div>
             <DialogFooter><Button variant="outline" onClick={() => setStageDialogOpen(false)}>Cancel</Button><Button onClick={addStage}>Add Stage</Button></DialogFooter>
           </DialogContent>
@@ -8847,8 +8447,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
           <DialogContent className="max-w-md">
             <DialogHeader><DialogTitle className="flex items-center gap-2"><Package className="h-5 w-5 text-orange-500" />Update Manufacturing</DialogTitle></DialogHeader>
             <div className="space-y-4 py-4">
-              <div className="grid gap-2"><Label>Stage *</Label><Select value={newManufacturing.stage} onValueChange={(v) => setNewManufacturing({ ...newManufacturing, stage: v })}><SelectTrigger><SelectValue placeholder="Select stage" /></SelectTrigger><SelectContent>{MANUFACTURING_STAGES.map(s => <SelectItem key={s} value={s}>{manufacturing.find(m => m.stage === s)?.status === 'completed' ? 'Completed ' : ''}{manufacturing.find(m => m.stage === s)?.status === 'in_progress' ? '⏳ ' : ''}{s}</SelectItem>)}</SelectContent></Select></div>
-              <div className="grid gap-2"><Label>Status</Label><Select value={newManufacturing.status} onValueChange={(v) => setNewManufacturing({ ...newManufacturing, status: v })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="pending">Pending</SelectItem><SelectItem value="in_progress">In Progress</SelectItem><SelectItem value="completed">Completed</SelectItem><SelectItem value="blocked">Blocked</SelectItem></SelectContent></Select></div>
+              <div className="grid gap-2"><Label>Stage *</Label><Select value={newManufacturing.stage} onValueChange={(v) => setNewManufacturing({ ...newManufacturing, stage: v })}><SelectTrigger><SelectValue placeholder="Select stage" /></SelectTrigger><SelectContent>{MANUFACTURING_STAGES.map(s => <SelectItem key={s} value={s}>{manufacturing.find(m => m.stage === s)?.status === 'completed' ? 'Completed ' : ''}{s}</SelectItem>)}</SelectContent></Select></div>
+              <div className="grid gap-2"><Label>Status</Label><Select value={newManufacturing.status === "completed" ? "completed" : "pending"} onValueChange={(v) => setNewManufacturing({ ...newManufacturing, status: v })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="pending">Not Completed</SelectItem><SelectItem value="completed">Completed</SelectItem></SelectContent></Select></div>
               <div className="grid gap-2"><Label>Remarks</Label><Textarea value={newManufacturing.remarks} onChange={(e) => setNewManufacturing({ ...newManufacturing, remarks: e.target.value })} placeholder="Enter remarks" rows={2} /></div>
               <div className="grid gap-2"><Label>Responsible Person</Label><Input value={newManufacturing.responsible_person} onChange={(e) => setNewManufacturing({ ...newManufacturing, responsible_person: e.target.value })} placeholder="Enter name" /></div>
               <div className="grid gap-2"><Label>Start Date</Label><Input type="date" value={newManufacturing.start_date} onChange={(e) => setNewManufacturing({ ...newManufacturing, start_date: e.target.value })} /></div>
@@ -9090,35 +8690,6 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
                   : (noteMode === "client_tracker" ? "Add Client Progress Tracker" : noteMode === "brand_kit" ? "Add Brand Identity Kit" : "Add Note")}
               </DialogTitle>
             </DialogHeader>
-
-            {!editingNote && (
-              <div className="flex gap-2 border-b pb-3 flex-wrap">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={noteMode === "quick" ? "default" : "outline"}
-                  onClick={() => setNoteMode("quick")}
-                >
-                  <StickyNote className="h-4 w-4 mr-2" />Quick Note
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={noteMode === "brand_kit" ? "default" : "outline"}
-                  onClick={() => setNoteMode("brand_kit")}
-                >
-                  <Sparkles className="h-4 w-4 mr-2" />Brand Identity Kit
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={noteMode === "client_tracker" ? "default" : "outline"}
-                  onClick={() => setNoteMode("client_tracker")}
-                >
-                  <ClipboardList className="h-4 w-4 mr-2" />Client Progress Tracker
-                </Button>
-              </div>
-            )}
 
             <div className="space-y-4 py-2">
               <div className="grid gap-2">
@@ -9548,7 +9119,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         </div>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
         <StatCard
           icon={FolderKanban}
           label="Total Projects"
@@ -9590,18 +9161,12 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
           onClick={() => setFilterStatus("refund")}
         />
         <StatCard
-          icon={Award}
-          label="Completed"
-          value={stats.completed}
-          color="teal"
-          active={filterStatus === "completed"}
-          onClick={() => setFilterStatus("completed")}
-        />
-        <StatCard
-          icon={DollarSign}
-          label="Total Value"
-          value={formatCurrency(stats.totalValue)}
-          color="indigo"
+          icon={Rocket}
+          label="Launch"
+          value={stats.launch}
+          color="orange"
+          active={filterStatus === "launch"}
+          onClick={() => setFilterStatus("launch")}
         />
       </div>
 
@@ -9631,6 +9196,28 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
             <Button variant="outline" size="sm" onClick={() => { setSearch(""); setFilterStatus("all"); setFilterStage("all"); setFilterPriority("all"); setSortBy("newest"); }}>
               <X className="h-4 w-4 mr-1" />Clear
             </Button>
+            <div className="inline-flex rounded-md border bg-muted p-0.5 ml-auto">
+              <Button
+                type="button"
+                size="sm"
+                variant={listDisplayMode === "sheet" ? "default" : "ghost"}
+                className="h-8 px-2.5 text-xs gap-1.5"
+                onClick={() => setListDisplayMode("sheet")}
+              >
+                <TableIcon className="h-3.5 w-3.5" />
+                Sheet Overview
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={listDisplayMode === "cards" ? "default" : "ghost"}
+                className="h-8 px-2.5 text-xs gap-1.5"
+                onClick={() => setListDisplayMode("cards")}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                Cards
+              </Button>
+            </div>
           </div>
         </CardHeader>
       </Card>
@@ -9650,6 +9237,17 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
                   </Button>
                 )}
               </div>
+            ) : listDisplayMode === "sheet" ? (
+              <ProjectOverviewSheet
+                projects={visibleProjects}
+                startIndex={currentPage * pageSize}
+                overviewMetaByProject={overviewMetaByProject}
+                lastNotesByProject={lastNotesByProject}
+                driveLinksByProject={driveLinksByProject}
+                progressByProject={progressByProject}
+                onSelectProject={handleProjectClick}
+                getStatusLabel={getStatusLabel}
+              />
             ) : (
               visibleProjects.map((project: Project) => (
                 <ProjectCard 

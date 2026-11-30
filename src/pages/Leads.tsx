@@ -11,6 +11,7 @@ import {
 import { LeadAssignmentReview, type AssignmentRequest } from "@/components/LeadAssignmentReview";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { checkLeadRecipient, crmToday, dueFollowup } from "@/lib/followups";
+import { parseCallTimeFromText, upsertCallTimeInRemark } from "@/lib/callScheduler";
 import { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -1776,8 +1777,18 @@ export default function Leads() {
     }
   }, [detailLead, logActivity, fetchLeads]);
 
+  const matchesEmployeeScope = useCallback(
+    (lead: DbLead) => {
+      const isEmp = !rolesLoading && !canAssign && !!user?.id;
+      if (isEmp && lead.assigned_to !== user?.id) return false;
+      if (employeeFilter === "unassigned") return !lead.assigned_to;
+      if (employeeFilter) return lead.assigned_to === employeeFilter;
+      return true;
+    },
+    [canAssign, rolesLoading, user?.id, employeeFilter]
+  );
+
   const stats = useMemo(() => {
-    const isEmp = !rolesLoading && !canAssign && !!user?.id;
     let totalLeads = 0;
     let totalValue = 0;
     let convertedCount = 0;
@@ -1792,7 +1803,7 @@ export default function Leads() {
 
     for (const l of leads) {
       if (isDeletedLead(l)) continue;
-      if (isEmp && l.assigned_to !== user?.id) continue;
+      if (!matchesEmployeeScope(l)) continue;
       totalLeads++;
       if (l.value) totalValue += l.value;
       if (l.status === "converted" || l.stage === "converted") convertedCount++;
@@ -1813,7 +1824,7 @@ export default function Leads() {
     }
 
     return { totalLeads, totalValue, convertedCount, lostCount, hotCount, warmCount, coldCount, todayCount, followupCount };
-  }, [leads, canAssign, rolesLoading, user?.id, user]);
+  }, [leads, matchesEmployeeScope]);
 
   // Pre-computed employee lead counts (single pass)
   const employeeLeadStats = useMemo(() => {
@@ -1845,20 +1856,20 @@ export default function Leads() {
     const counts = new Map<string, number>();
     for (const l of leads) {
       if (isDeletedLead(l)) continue;
+      if (!matchesEmployeeScope(l)) continue;
       const stage = l.stage || "";
       counts.set(stage, (counts.get(stage) || 0) + 1);
     }
     return counts;
-  }, [leads]);
+  }, [leads, matchesEmployeeScope]);
 
   const tabCounts = useMemo(() => {
-    const isEmp = !rolesLoading && !canAssign && !!user?.id;
     let meetingsBooked = 0;
     let converted = 0;
     let lost = 0;
     let deleted = 0;
     for (const l of leads) {
-      if (isEmp && l.assigned_to !== user?.id) continue;
+      if (!matchesEmployeeScope(l)) continue;
       if (isDeletedLead(l)) {
         deleted++;
         continue;
@@ -1868,7 +1879,7 @@ export default function Leads() {
       if (isLostLead(l)) lost++;
     }
     return { meetingsBooked, converted, lost, deleted };
-  }, [leads, canAssign, rolesLoading, user?.id]);
+  }, [leads, matchesEmployeeScope]);
 
   // Pre-sorted employee list with counts
   const sortedEmployees = useMemo(() => {
@@ -1912,11 +1923,17 @@ export default function Leads() {
     deleted: "No deleted leads.",
   };
   const filterCount = [filterAssignment, filterTemperature, filterLeadType, filterBudget, filterStage, filterPreset].filter(value => value !== "all").length + Number(!!dateFrom) + Number(!!dateTo) + Number(!!employeeFilter);
-  const typedProfiles = profiles as { user_id: string; display_name: string | null }[];
+  const typedProfiles = profiles as { user_id: string; display_name: string | null; email?: string | null }[];
+  const formatProfileOption = (p: { display_name?: string | null; email?: string | null }) => {
+    const name = p.display_name?.trim();
+    const email = p.email?.trim();
+    if (name && email && name.toLowerCase() !== email.toLowerCase()) return `${name} (${email})`;
+    return name || email || "Unknown";
+  };
 
   return (
     <div className="space-y-5">
-      {canAssign && <LeadAssignmentReview request={assignment} profiles={typedProfiles} showCounts={section === "overview"}
+      {canAssign && <LeadAssignmentReview request={assignment} profiles={typedProfiles} showCounts={false}
         onClose={() => setAssignment(null)} onSaved={assigned => {
           if (assigned) {
             setSelectedIds(new Set());
@@ -2217,7 +2234,7 @@ export default function Leads() {
                   >
                     {employeeFilter === "unassigned" 
                       ? "Unassigned" 
-                      : typedProfiles.find(p => p.user_id === employeeFilter)?.display_name || "Selected"}
+                      : getProfileName(employeeFilter)}
                     <X className="h-3 w-3 ml-1" />
                   </Badge>
                 )}
@@ -2273,7 +2290,7 @@ export default function Leads() {
                     {sortedEmployees.map(emp => (
                       <SelectItem key={emp.user_id} value={emp.user_id}>
                         <span className="flex items-center justify-between w-full gap-4">
-                          <span className="truncate">{emp.display_name || "Unknown"}</span>
+                          <span className="truncate">{formatProfileOption(emp)}</span>
                           <span className="flex items-center gap-2 text-xs text-muted-foreground">
                             <span>{emp.count} leads</span>
                             {emp.converted > 0 && <span className="text-green-600">✓{emp.converted}</span>}
@@ -2288,12 +2305,22 @@ export default function Leads() {
           </CardHeader>
           <CardContent className="pt-0">
             <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground pt-1 border-t">
-              <span className="flex items-center gap-1">
-                <span className="font-medium text-foreground">{employeeLeadStats.assignedTotal}</span> Assigned
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="font-medium text-foreground">{employeeLeadStats.unassignedTotal}</span> Unassigned
-              </span>
+              {(!employeeFilter || employeeFilter !== "unassigned") && (
+                <span className="flex items-center gap-1">
+                  <span className="font-medium text-foreground">
+                    {employeeFilter ? stats.totalLeads : employeeLeadStats.assignedTotal}
+                  </span>{" "}
+                  Assigned
+                </span>
+              )}
+              {(!employeeFilter || employeeFilter === "unassigned") && (
+                <span className="flex items-center gap-1">
+                  <span className="font-medium text-foreground">
+                    {employeeFilter === "unassigned" ? stats.totalLeads : employeeLeadStats.unassignedTotal}
+                  </span>{" "}
+                  Unassigned
+                </span>
+              )}
               <span className="flex items-center gap-1">
                 <span className="font-medium text-foreground">{stats.convertedCount}</span> Converted
               </span>
@@ -2438,7 +2465,7 @@ export default function Leads() {
                     <SelectTrigger className="w-44 h-9"><SelectValue placeholder="Assign to..." /></SelectTrigger>
                     <SelectContent>
                       {typedProfiles.map(p => (
-                        <SelectItem key={p.user_id} value={p.user_id}>{p.display_name || "Unknown"} {employeeLeadStats.pendingCounts.has(p.user_id) && ` ? ${employeeLeadStats.pendingCounts.get(p.user_id)} due`}</SelectItem>
+                        <SelectItem key={p.user_id} value={p.user_id}>{formatProfileOption(p)} {employeeLeadStats.pendingCounts.has(p.user_id) && ` • ${employeeLeadStats.pendingCounts.get(p.user_id)} due`}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
@@ -2558,6 +2585,18 @@ export default function Leads() {
                   {showAllLeads ? "Show Today + Follow-ups Only" : "Show All Leads"}
                 </Button>
               )}
+              {employeeFilter && (
+                <Badge
+                  variant="secondary"
+                  className="bg-primary/10 text-primary border border-primary/30 cursor-pointer hover:bg-primary/20"
+                  onClick={() => setEmployeeFilter(null)}
+                  title="Click to clear employee filter"
+                >
+                  <Users className="h-3 w-3 mr-1" />
+                  {employeeFilter === "unassigned" ? "Unassigned" : getProfileName(employeeFilter)}
+                  <X className="h-3 w-3 ml-1" />
+                </Badge>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <Button variant="outline" size="sm" disabled={syncState !== "ready"} onClick={() => handleExportByStage(filterStage, dashboardLeads)}>
@@ -2597,7 +2636,7 @@ export default function Leads() {
                       return (
                         <TableRow key={lead.id}>
                           <TableCell><Checkbox aria-label={`Select ${lead.name}`} checked={selectedIds.has(lead.id)} onCheckedChange={() => toggleSelect(lead.id)} /></TableCell>
-                          <TableCell><button className="lead-contact" onClick={() => openLeadDetail(lead)}><span className="lead-initials" aria-hidden="true">{getInitials(lead.name)}</span><span><strong>{lead.name}</strong>{lead.company && <small>{lead.company}</small>}</span></button></TableCell>
+                          <TableCell><div className="flex items-center gap-1.5"><Button variant="ghost" size="icon" className="h-7 w-7 shrink-0" onClick={() => openLeadDetail(lead)} title="View Details" aria-label={`View ${lead.name}`}><Eye className="h-3.5 w-3.5" /></Button><button className="lead-contact" onClick={() => openLeadDetail(lead)}><span className="lead-initials" aria-hidden="true">{getInitials(lead.name)}</span><span><strong>{lead.name}</strong>{lead.company && <small>{lead.company}</small>}</span></button></div></TableCell>
                           {detailed && <TableCell className="text-sm text-foreground">{lead.company || "-"}</TableCell>}
                           <TableCell>{lead.phone ? <a href={`tel:${lead.phone}`} onClick={() => logActivity(lead.id, "called", lead.phone || undefined)} className="text-sm text-primary hover:underline">{lead.phone}</a> : <span className="text-sm text-muted-foreground">-</span>}</TableCell>
                           {detailed && <TableCell className="hidden lg:table-cell">{lead.email ? <a href={`mailto:${lead.email}`} className="text-xs text-muted-foreground hover:underline">{lead.email}</a> : <span className="text-xs text-muted-foreground">-</span>}</TableCell>}
@@ -2648,7 +2687,6 @@ export default function Leads() {
                           <TableCell className="text-xs text-muted-foreground whitespace-nowrap">{safeFormatDate(lead.created_at, "dd MMM yyyy")}</TableCell>
                           <TableCell className="hidden xl:table-cell text-xs text-muted-foreground whitespace-nowrap">{safeFormatDate(lead.assign_date, "dd MMM yyyy", "-")}</TableCell></>}
                           <TableCell><div className="flex gap-1">
-                            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openLeadDetail(lead)} title="View" aria-label={`View ${lead.name}`}><Eye className="h-3.5 w-3.5" /></Button>
                             {section === "deleted" ? (
                               <>
                                 <Button variant="ghost" size="icon" className="h-7 w-7 text-emerald-600" onClick={() => handleRestoreLead(lead.id)} title="Restore lead" aria-label={`Restore ${lead.name}`}><RotateCcw className="h-3.5 w-3.5" /></Button>
@@ -2734,7 +2772,60 @@ export default function Leads() {
                 <div><p className="text-muted-foreground text-xs">Address</p><p className="font-medium">{detailLead.address || "-"}</p></div>
                 <div><p className="text-muted-foreground text-xs">Lead Type</p><p className="font-medium">{detailLead.lead_type || "-"}</p></div>
                 <div><p className="text-muted-foreground text-xs">Budget</p><p className="font-medium">{detailLead.budget || "-"}</p></div>
-                <div><p className="text-muted-foreground text-xs">Follow-up Date</p><FollowupPill nextCallDate={detailLead.next_call_date} /></div>
+                <div className="col-span-2 grid grid-cols-2 gap-3 rounded-lg border bg-muted/20 p-2.5">
+                  <div className="grid gap-1">
+                    <Label className="text-muted-foreground text-xs">Next Call Date</Label>
+                    <Input
+                      type="date"
+                      className="h-8 text-xs"
+                      value={detailLead.next_call_date ? detailLead.next_call_date.slice(0, 10) : ""}
+                      onChange={async (e) => {
+                        const nextDate = e.target.value || null;
+                        const { error } = await supabase
+                          .from("leads")
+                          .update({ next_call_date: nextDate })
+                          .eq("id", detailLead.id);
+                        if (error) {
+                          toast.error(error.message);
+                          return;
+                        }
+                        setDetailLead({ ...detailLead, next_call_date: nextDate });
+                        setLeads((prev) => prev.map((l) => (l.id === detailLead.id ? { ...l, next_call_date: nextDate } : l)));
+                        window.dispatchEvent(new CustomEvent("crm:leads-updated"));
+                        toast.success("Next call date updated");
+                      }}
+                    />
+                  </div>
+                  <div className="grid gap-1">
+                    <Label className="text-muted-foreground text-xs">Next Call Time (Popup)</Label>
+                    <Input
+                      type="time"
+                      className="h-8 text-xs"
+                      value={parseCallTimeFromText(detailLead.remark)?.time24 || ""}
+                      onChange={async (e) => {
+                        const timeVal = e.target.value;
+                        if (!timeVal) return;
+                        const todayStr = format(new Date(), "yyyy-MM-dd");
+                        const nextDate = detailLead.next_call_date ? detailLead.next_call_date.slice(0, 10) : todayStr;
+                        const nextRemark = upsertCallTimeInRemark(detailLead.remark || "", timeVal);
+                        const { error } = await supabase
+                          .from("leads")
+                          .update({ next_call_date: nextDate, remark: nextRemark })
+                          .eq("id", detailLead.id);
+                        if (error) {
+                          toast.error(error.message);
+                          return;
+                        }
+                        setDetailLead({ ...detailLead, next_call_date: nextDate, remark: nextRemark });
+                        setLeads((prev) =>
+                          prev.map((l) => (l.id === detailLead.id ? { ...l, next_call_date: nextDate, remark: nextRemark } : l))
+                        );
+                        window.dispatchEvent(new CustomEvent("crm:leads-updated"));
+                        toast.success("Next call time scheduled for popup");
+                      }}
+                    />
+                  </div>
+                </div>
                 
                 <div className="grid gap-1">
                   <p className="text-muted-foreground text-xs flex items-center gap-1">

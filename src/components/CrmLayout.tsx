@@ -10,6 +10,7 @@ import { ConfirmDialogProvider } from "@/components/ConfirmDialog";
 import { HelpGuideDialog } from "@/components/HelpGuideDialog";
 import { NotificationsBell } from "@/components/NotificationsBell";
 import { ProjectScheduleAlert } from "@/components/ProjectScheduleAlert";
+import { LeadCallReminderPopup } from "@/components/LeadCallReminderPopup";
 import { ChevronRight, LogOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -72,7 +73,7 @@ export function CrmLayout({ children, roles }: CrmLayoutProps) {
       <ConfirmDialogProvider>
       <Toaster />
       <Sonner />
-    <SidebarProvider>
+    <SidebarProvider defaultOpen={false}>
       <div className="min-h-screen flex w-full">
         <CrmSidebar roles={roles} />
         <div className="flex-1 flex flex-col min-w-0">
@@ -101,6 +102,7 @@ export function CrmLayout({ children, roles }: CrmLayoutProps) {
           <main className="crm-main flex-1 min-w-0 p-4 sm:p-6 xl:p-8">{children}</main>
         </div>
       </div>
+      <LeadCallReminderPopup />
     </SidebarProvider>
       </ConfirmDialogProvider>
     </TooltipProvider>

@@ -7,3 +7,4 @@ ALTER TABLE public.leads
   ADD COLUMN IF NOT EXISTS stage text,
   ADD COLUMN IF NOT EXISTS sub_stage text,
   ADD COLUMN IF NOT EXISTS remark text;
+  

@@ -3,6 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { checkLeadRecipient } from "@/lib/followups";
 import { logLeadActivity } from "@/hooks/useLeadActivity";
+import { parseCallTimeFromText, upsertCallTimeInRemark } from "@/lib/callScheduler";
 
 export interface LeadComment {
   id: string;
@@ -40,19 +41,30 @@ export function useAddLeadComment() {
       comment,
       callOutcome,
       nextCallDate,
+      nextCallTime,
       dueDate,
     }: {
       leadId: string;
       comment: string;
       callOutcome?: string;
       nextCallDate?: string;
+      nextCallTime?: string;
       dueDate?: string;
     }) => {
+      const parsedFromComment = parseCallTimeFromText(comment);
+      const effectiveTime24 = nextCallTime || parsedFromComment?.time24;
+
       if (dueDate) {
         const { error } = await supabase.rpc("finish_followup_call", {
           _lead_id: leadId, _expected_date: dueDate, _outcome: callOutcome ?? "", _note: comment, _next_date: nextCallDate ?? null,
         });
-        if (!error) return;
+        if (!error) {
+          if (effectiveTime24) {
+            await supabase.from("leads").update({ remark: upsertCallTimeInRemark(comment, effectiveTime24) }).eq("id", leadId);
+          }
+          window.dispatchEvent(new CustomEvent("crm:leads-updated"));
+          return;
+        }
         // Older installations can still record a call before changing its schedule.
         if (error.code !== "PGRST202") throw new Error(error.message);
         const { data: current, error: readError } = await supabase.from("leads").select("id,assign_date")
@@ -76,11 +88,15 @@ export function useAddLeadComment() {
         .single();
       if (error) throw new Error(error.message);
 
-      if (nextCallDate || dueDate) {
-        let update = supabase.from("leads").update({ next_call_date: nextCallDate ?? null }).eq("id", leadId);
+      if (nextCallDate || dueDate || effectiveTime24) {
+        const patch: Record<string, string | null> = {};
+        if (nextCallDate || dueDate) patch.next_call_date = nextCallDate ?? null;
+        if (effectiveTime24) patch.remark = upsertCallTimeInRemark(comment, effectiveTime24);
+        let update = supabase.from("leads").update(patch).eq("id", leadId);
         if (dueDate) update = update.eq("assigned_to", user!.id).eq("next_call_date", dueDate);
         const result = await update.select("id").maybeSingle();
         if (result.error || !result.data) throw new Error("Call note saved. Schedule was not updated: " + (result.error?.message || "lead changed"));
+        window.dispatchEvent(new CustomEvent("crm:leads-updated"));
       }
 
       await logLeadActivity(leadId, user!.id, "note", comment);

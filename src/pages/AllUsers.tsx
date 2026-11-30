@@ -2,6 +2,7 @@ import {
   assignableRoles as ROLES,
   canAssignTargetRole,
   canManageTargetAccount,
+  employeeDepartments,
   formatRoleLabel,
   formatStatusLabel,
   getAssignableRolesForCaller,
@@ -474,7 +475,21 @@ export default function AllUsers() {
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-2">
                 <Label>Department</Label>
-                <Input value={editForm.department} onChange={e => setEditForm({ ...editForm, department: e.target.value })} placeholder="Sales, HR..." />
+                <Select
+                  value={editForm.department || "none"}
+                  onValueChange={v => setEditForm({ ...editForm, department: v === "none" ? "" : v })}
+                >
+                  <SelectTrigger><SelectValue placeholder="Select department" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Not Assigned</SelectItem>
+                    {editForm.department && !employeeDepartments.some(d => d === editForm.department) && (
+                      <SelectItem value={editForm.department}>{editForm.department}</SelectItem>
+                    )}
+                    {employeeDepartments.map(dept => (
+                      <SelectItem key={dept} value={dept}>{dept}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
               <div className="grid gap-2">
                 <Label>Job Title</Label>

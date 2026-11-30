@@ -258,3 +258,109 @@ export async function fetchDashboardSummaryWithFallback(): Promise<DashboardSumm
     by_employee,
   };
 }
+
+export async function fetchEmployeeFollowupCountsWithFallback(
+  day: string
+): Promise<Record<string, number>> {
+  const { data, error } = await supabase.rpc("employee_followup_counts", { _day: day });
+  if (!error) {
+    return Object.fromEntries((data ?? []).map((row) => [row.employee_id, row.total]));
+  }
+  if (!isMissingFunctionError(error)) {
+    throw new Error(error.message);
+  }
+
+  const { data: rows, error: leadsError } = await supabase
+    .from("leads")
+    .select("assigned_to, stage, status")
+    .eq("next_call_date", day)
+    .not("assigned_to", "is", null);
+
+  if (leadsError) {
+    throw new Error(leadsError.message);
+  }
+
+  const counts: Record<string, number> = {};
+  for (const row of rows ?? []) {
+    if (!row.assigned_to) continue;
+    const stage = String(row.stage || "").toLowerCase();
+    const status = String(row.status || "").toLowerCase();
+    if (stage === "lost" || stage === "converted") continue;
+    if (status === "lost" || status === "converted") continue;
+    counts[row.assigned_to] = (counts[row.assigned_to] ?? 0) + 1;
+  }
+  return counts;
+}
+
+export async function decideLeadAssignmentWithFallback(params: {
+  recipient: string;
+  ids: string[];
+  day: string;
+  expected: number;
+  action: "assign" | "call";
+}): Promise<number> {
+  const { recipient, ids, day, expected, action } = params;
+  const { data, error } = await supabase.rpc("decide_lead_assignment", {
+    _recipient: recipient,
+    _ids: ids,
+    _day: day,
+    _expected: expected,
+    _action: action,
+  });
+  if (!error) {
+    return Number(data ?? 0);
+  }
+  if (!isMissingFunctionError(error)) {
+    throw new Error(error.message);
+  }
+
+  if (action === "call") {
+    if (expected === 0) {
+      throw new Error("No follow-ups scheduled for this date.");
+    }
+    const { error: notifError } = await supabase.from("notifications").insert({
+      user_id: recipient,
+      title: "Call your follow-ups",
+      message: `Please call your ${expected} follow-up(s) scheduled for ${day}.`,
+    });
+    if (notifError) {
+      throw new Error(notifError.message);
+    }
+    return 0;
+  }
+
+  const { data: existingRows, error: fetchError } = await supabase
+    .from("leads")
+    .select("id, assigned_to")
+    .in("id", ids);
+  if (fetchError) {
+    throw new Error(fetchError.message);
+  }
+
+  const toAssign = (existingRows ?? [])
+    .filter((row) => row.assigned_to !== recipient)
+    .map((row) => row.id);
+
+  if (toAssign.length > 0) {
+    const { error: updateError } = await supabase
+      .from("leads")
+      .update({
+        assigned_to: recipient,
+        assign_date: new Date().toISOString(),
+        in_shared_pool: false,
+        claimed_from_pool: false,
+      })
+      .in("id", toAssign);
+    if (updateError) {
+      throw new Error(updateError.message);
+    }
+
+    await supabase.from("notifications").insert({
+      user_id: recipient,
+      title: "New leads assigned",
+      message: `Please work on the ${toAssign.length} new lead(s) assigned to you for ${day}.`,
+    });
+  }
+
+  return toAssign.length;
+}

@@ -28,6 +28,7 @@ export default function LeadCommentsPanel({ leadId, leadStage, dueDate, isAssign
   const [comment, setComment] = useState("");
   const [callOutcome, setCallOutcome] = useState("");
   const [nextCallDate, setNextCallDate] = useState("");
+  const [nextCallTime, setNextCallTime] = useState("");
 
   const [noteOnly, setNoteOnly] = useState(false);
   const loggingDueCall = !!dueDate && isAssignee && !noteOnly;
@@ -54,11 +55,13 @@ export default function LeadCommentsPanel({ leadId, leadStage, dueDate, isAssign
         comment: comment.trim(),
         callOutcome: callOutcome || undefined,
         nextCallDate: schedule || undefined,
+        nextCallTime: nextCallTime || undefined,
         dueDate: loggingDueCall ? dueDate : undefined,
       });
       setComment("");
       setCallOutcome("");
       setNextCallDate("");
+      setNextCallTime("");
       toast.success(loggingDueCall ? "Follow-up call recorded" : "Comment saved");
       if (loggingDueCall || schedule) onScheduleChange?.(schedule || null);
     } catch (e: unknown) {
@@ -117,15 +120,28 @@ export default function LeadCommentsPanel({ leadId, leadStage, dueDate, isAssign
             <Select value={disposition} onValueChange={setDisposition}><SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="complete">Complete follow-up</SelectItem><SelectItem value="reschedule">Set next date</SelectItem></SelectContent>
             </Select></div>}
-          {(!dueDate || (loggingDueCall && disposition === "reschedule")) && <div className="grid gap-1">
-            <Label className="text-xs flex items-center gap-1"><Calendar className="h-3 w-3" /> Next Call Date</Label>
-            <Input
-              type="date"
-              value={nextCallDate}
-              onChange={(e) => setNextCallDate(e.target.value)}
-              className="h-8 text-xs"
-            />
-          </div>}
+          {(!dueDate || (loggingDueCall && disposition === "reschedule")) && (
+            <>
+              <div className="grid gap-1">
+                <Label className="text-xs flex items-center gap-1"><Calendar className="h-3 w-3" /> Next Call Date</Label>
+                <Input
+                  type="date"
+                  value={nextCallDate}
+                  onChange={(e) => setNextCallDate(e.target.value)}
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="grid gap-1">
+                <Label className="text-xs flex items-center gap-1"><Clock className="h-3 w-3" /> Next Call Time (Popup)</Label>
+                <Input
+                  type="time"
+                  value={nextCallTime}
+                  onChange={(e) => setNextCallTime(e.target.value)}
+                  className="h-8 text-xs"
+                />
+              </div>
+            </>
+          )}
         </div>
         <Button size="sm" onClick={handleSubmit} disabled={addComment.isPending || !comment.trim()}>
           {addComment.isPending ? <><Loader2 className="mr-1 h-3 w-3 animate-spin" />Saving...</> : loggingDueCall ? "Save call & follow-up" : "Save Comment"}

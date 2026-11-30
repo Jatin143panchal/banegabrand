@@ -11,8 +11,10 @@ vi.mock("@/integrations/supabase/client", () => ({
 }));
 
 import {
+  decideLeadAssignmentWithFallback,
   fetchAssignedLeadTotalsWithFallback,
   fetchDashboardSummaryWithFallback,
+  fetchEmployeeFollowupCountsWithFallback,
   isMissingFunctionError,
   setPrimaryRoleWithFallback,
   updateEmployeeWithFallback,
@@ -249,5 +251,72 @@ describe("supabase RPC fallbacks", () => {
       completed_tasks: 1,
       by_employee: { u1: { total: 2, completed: 1 } },
     });
+  });
+
+  it("computes employee followup counts via leads table fallback when RPC is missing", async () => {
+    rpcMock.mockResolvedValueOnce({
+      data: null,
+      error: { code: "PGRST202", message: "Could not find the function public.employee_followup_counts(_day) in the schema cache" },
+    });
+
+    const notMock = vi.fn().mockResolvedValue({
+      data: [
+        { assigned_to: "emp-1", stage: "interested", status: "active" },
+        { assigned_to: "emp-1", stage: "lost", status: "active" },
+        { assigned_to: "emp-1", stage: "follow_up", status: "converted" },
+        { assigned_to: "emp-2", stage: "new", status: null },
+      ],
+      error: null,
+    });
+    const eqMock = vi.fn().mockReturnValue({ not: notMock });
+    fromMock.mockReturnValue({
+      select: () => ({ eq: eqMock }),
+    });
+
+    const counts = await fetchEmployeeFollowupCountsWithFallback("2026-11-27");
+    expect(counts).toEqual({ "emp-1": 1, "emp-2": 1 });
+  });
+
+  it("assigns leads via table fallback when decide_lead_assignment RPC is missing", async () => {
+    rpcMock.mockResolvedValueOnce({
+      data: null,
+      error: { code: "PGRST202", message: "Could not find the function public.decide_lead_assignment in the schema cache" },
+    });
+
+    const selectInMock = vi.fn().mockResolvedValue({
+      data: [
+        { id: "l1", assigned_to: null },
+        { id: "l2", assigned_to: "emp-1" },
+        { id: "l3", assigned_to: "emp-2" },
+      ],
+      error: null,
+    });
+    const updateInMock = vi.fn().mockResolvedValue({ error: null });
+    const notifInsertMock = vi.fn().mockResolvedValue({ error: null });
+
+    fromMock.mockImplementation((table: string) => {
+      if (table === "leads") {
+        return {
+          select: () => ({ in: selectInMock }),
+          update: () => ({ in: updateInMock }),
+        };
+      }
+      if (table === "notifications") {
+        return { insert: notifInsertMock };
+      }
+      throw new Error(`Unexpected table ${table}`);
+    });
+
+    const changed = await decideLeadAssignmentWithFallback({
+      recipient: "emp-1",
+      ids: ["l1", "l2", "l3"],
+      day: "2026-11-27",
+      expected: 0,
+      action: "assign",
+    });
+
+    expect(changed).toBe(2);
+    expect(updateInMock).toHaveBeenCalledWith("id", ["l1", "l3"]);
+    expect(notifInsertMock).toHaveBeenCalled();
   });
 });

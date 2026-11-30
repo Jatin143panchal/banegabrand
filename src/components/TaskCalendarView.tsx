@@ -17,6 +17,7 @@ export default function TaskCalendarView({
   onTaskClick,
   itTeam = [],
   projects = [],
+  lockedProjectId,
   onAddTask,
   onUpdateDueDate,
 }: { 
@@ -24,6 +25,7 @@ export default function TaskCalendarView({
   onTaskClick?: (task: MyTaskRow) => void;
   itTeam?: ITTeamMember[];
   projects?: Project[];
+  lockedProjectId?: string;
   onAddTask?: (data: {
     task_name: string;
     due_date: string;
@@ -37,7 +39,7 @@ export default function TaskCalendarView({
 }) {
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState<Date | null>(() => startOfDay(new Date()));
-  const [selectedClientId, setSelectedClientId] = useState<string>("all");
+  const [selectedClientId, setSelectedClientId] = useState<string>(lockedProjectId || "all");
   const [addTaskOpen, setAddTaskOpen] = useState(false);
   const [newTaskName, setNewTaskName] = useState("");
   const [newTaskPriority, setNewTaskPriority] = useState("medium");
@@ -246,40 +248,42 @@ export default function TaskCalendarView({
 
   return (
     <div className="space-y-4">
-      {/* Project filter — dropdown */}
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="flex items-center gap-2 min-w-[260px] flex-1">
-          <FolderKanban className="h-4 w-4 text-primary shrink-0" />
-          <Label className="text-sm whitespace-nowrap">Project</Label>
-          <Select
-            value={selectedClientId}
-            onValueChange={(v) => {
-              setSelectedClientId(v);
-              if (v !== "all") setNewTaskProjectId(v);
-            }}
-          >
-            <SelectTrigger className="w-full max-w-md h-9">
-              <SelectValue placeholder="Select project" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All Projects ({tasks.length} tasks)</SelectItem>
-              {projectCalendarList.map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  {p.name}
-                  {p.brand ? ` (${p.brand})` : ""} — {p.total} tasks
-                  {p.overdue > 0 ? ` · ${p.overdue} overdue` : ""}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+      {/* Project filter — dropdown (hidden when scoped to a single project) */}
+      {!lockedProjectId && (
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2 min-w-[260px] flex-1">
+            <FolderKanban className="h-4 w-4 text-primary shrink-0" />
+            <Label className="text-sm whitespace-nowrap">Project</Label>
+            <Select
+              value={selectedClientId}
+              onValueChange={(v) => {
+                setSelectedClientId(v);
+                if (v !== "all") setNewTaskProjectId(v);
+              }}
+            >
+              <SelectTrigger className="w-full max-w-md h-9">
+                <SelectValue placeholder="Select project" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Projects ({tasks.length} tasks)</SelectItem>
+                {projectCalendarList.map((p) => (
+                  <SelectItem key={p.id} value={p.id}>
+                    {p.name}
+                    {p.brand ? ` (${p.brand})` : ""} — {p.total} tasks
+                    {p.overdue > 0 ? ` · ${p.overdue} overdue` : ""}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          {selectedProjectMeta && (
+            <Badge variant="outline" className="text-xs">
+              Showing: {selectedProjectMeta.name}
+              {selectedProjectMeta.brand ? ` (${selectedProjectMeta.brand})` : ""} — {selectedProjectMeta.total} tasks
+            </Badge>
+          )}
         </div>
-        {selectedProjectMeta && (
-          <Badge variant="outline" className="text-xs">
-            Showing: {selectedProjectMeta.name}
-            {selectedProjectMeta.brand ? ` (${selectedProjectMeta.brand})` : ""} — {selectedProjectMeta.total} tasks
-          </Badge>
-        )}
-      </div>
+      )}
 
       {/* Month nav + legend */}
       <div className="flex items-center justify-between flex-wrap gap-3">
