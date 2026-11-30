@@ -1,3 +1,4 @@
+import { errorMessage } from "./src/lib/errorMessage";
 import { defineConfig, loadEnv, Plugin } from "vite";
 import react from "@vitejs/plugin-react-swc";
 import path from "path";
@@ -28,7 +29,7 @@ function emailApiPlugin(env: Record<string, string>): Plugin {
 
             req.on("end", async () => {
               try {
-                let parsedBody: any = {};
+                let parsedBody: { to?: string | string[]; subject?: string; html?: string; text?: string; fromEmail?: string; fromName?: string } = {};
                 try {
                   parsedBody = body ? JSON.parse(body) : {};
                 } catch {
@@ -72,7 +73,7 @@ function emailApiPlugin(env: Record<string, string>): Plugin {
                   });
 
                   const rawResend = await resendRes.text();
-                  let resendData: any = {};
+                  let resendData: { message?: string; id?: string } = {};
                   try {
                     resendData = rawResend ? JSON.parse(rawResend) : {};
                   } catch {
@@ -168,11 +169,11 @@ function emailApiPlugin(env: Record<string, string>): Plugin {
                   error: "RESEND_API_KEY is missing in .env. Please add RESEND_API_KEY=re_... in .env to send emails via Resend.com.",
                 })
               );
-            } catch (err: any) {
+            } catch (err: unknown) {
               console.error("[Email API] Error sending email:", err);
               res.statusCode = 500;
               res.setHeader("Content-Type", "application/json");
-              res.end(JSON.stringify({ error: err.message || "Internal server error" }));
+              res.end(JSON.stringify({ error: errorMessage(err, "Internal server error") }));
             }
           });
           return;

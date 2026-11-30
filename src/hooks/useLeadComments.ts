@@ -1,3 +1,4 @@
+import type { TablesUpdate } from "@/integrations/supabase/types";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
@@ -89,7 +90,7 @@ export function useAddLeadComment() {
       if (error) throw new Error(error.message);
 
       if (nextCallDate || dueDate || effectiveTime24) {
-        const patch: Record<string, string | null> = {};
+        const patch: Pick<TablesUpdate<"leads">, "next_call_date" | "remark"> = {};
         if (nextCallDate || dueDate) patch.next_call_date = nextCallDate ?? null;
         if (effectiveTime24) patch.remark = upsertCallTimeInRemark(comment, effectiveTime24);
         let update = supabase.from("leads").update(patch).eq("id", leadId);

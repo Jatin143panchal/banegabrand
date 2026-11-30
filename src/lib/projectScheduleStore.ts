@@ -1,5 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
-import { isMissingTableError } from "@/lib/myTasks";
+import { isMissingTableError } from "@/lib/supabaseFallbacks";
 import {
   DueProjectSchedule,
   emitProjectScheduleUpdated,

@@ -47,7 +47,6 @@ export function CrmLayout({ children, roles }: CrmLayoutProps) {
   const { pathname } = useLocation();
   const titles: Record<string, string> = {
     leads: "Leads",
-    "my-tasks": "My tasks",
     projects: "Projects",
     profile: "My profile",
     settings: "Settings",

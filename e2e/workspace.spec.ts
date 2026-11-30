@@ -49,9 +49,17 @@ async function mockWorkspace(page: Page) {
 test("project list and details reuse data, with secondary tables loaded on demand", async ({ page }) => {
   const { reads, writes, errors } = await mockWorkspace(page);
   await page.goto("/projects");
-  await expect(page.locator("h4").filter({ hasText: "Demo project" })).toHaveCount(24);
+  await expect(page.getByRole("row").filter({ hasText: "Demo project" })).toHaveCount(24);
+  const cardAssigneeReads = () => reads.filter(url => url.pathname.endsWith("/project_tasks") && url.searchParams.has("assigned_to_email")).length;
+  const onboardingReads = () => reads.filter(url => url.pathname.endsWith("/project_notes") && url.searchParams.get("title")?.includes("Onboarding Email")).length;
+  expect(cardAssigneeReads()).toBe(0);
+  expect(onboardingReads()).toBe(0);
+  await page.getByRole("button", { name: "Cards", exact: true }).click();
+  await expect.poll(cardAssigneeReads).toBe(1);
+  await expect.poll(onboardingReads).toBe(1);
+  await page.getByRole("button", { name: "Sheet Overview", exact: true }).click();
   await page.getByRole("button", { name: "Next", exact: true }).click();
-  await page.getByRole("heading", { name: "Demo project 25", exact: true }).click();
+  await page.getByText("Demo project 25", { exact: true }).click();
   await expect(page.getByRole("tab", { name: "Overview" })).toBeVisible();
   const count = (table: string) => reads.filter(url =>
     url.pathname.endsWith("/" + table) && url.searchParams.has("project_id")).length;
@@ -63,7 +71,7 @@ test("project list and details reuse data, with secondary tables loaded on deman
   await page.getByRole("tab", { name: "Overview" }).click();
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await expect(page.getByText("Page 2 of 2")).toBeVisible();
-  await page.getByRole("heading", { name: "Demo project 25" }).click();
+  await page.getByText("Demo project 25", { exact: true }).click();
   await expect(page.getByRole("tab", { name: "Overview" })).toBeVisible();
   expect(count("payments")).toBe(1);
   expect(writes).toEqual([]);
@@ -117,13 +125,13 @@ test("project list stays usable during a slow read and can retry a failed read",
   await expect(page.getByRole("alert")).toContainText("Could not load projects.");
   await page.unroute("**/rest/v1/projects?**");
   await page.getByRole("button", { name: "Retry" }).click();
-  await expect(page.getByRole("heading", { name: "Demo project 1", exact: true })).toBeVisible();
+  await expect(page.getByText("Demo project 1", { exact: true })).toBeVisible();
 });
 
 test("signing into another account starts with its own empty project list", async ({ page }) => {
   const { errors } = await mockWorkspace(page);
   await page.goto("/projects");
-  await expect(page.getByRole("heading", { name: "Demo project 1", exact: true })).toBeVisible();
+  await expect(page.getByText("Demo project 1", { exact: true })).toBeVisible();
   const previousSession = await page.evaluate(() => JSON.parse(localStorage.getItem("sb-127-auth-token")!));
   await page.route("**/auth/v1/logout**", route => route.fulfill({ status: 204 }));
   await page.getByRole("button", { name: "Sign out" }).click();
@@ -135,7 +143,7 @@ test("signing into another account starts with its own empty project list", asyn
   await page.getByLabel("Password", { exact: true }).fill("fixture-only");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByText("No projects found")).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Demo project 1", exact: true })).toHaveCount(0);
+  await expect(page.getByText("Demo project 1", { exact: true })).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
@@ -145,8 +153,9 @@ test("CRM pages open with a signed-in admin and fresh leads are reused on return
   await expect(page.getByRole("checkbox", { name: "Select Demo lead" })).toBeVisible();
   const leadReads = () => reads.filter(url => url.pathname.endsWith("/leads") && url.searchParams.get("select") === "*").length;
   const initialReads = leadReads();
-  await page.getByRole("link", { name: "My tasks", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "My Tasks", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "My tasks", exact: true })).toHaveCount(0);
+  await page.getByRole("link", { name: "Projects", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Leads", exact: true }).click();
   await expect(page.getByRole("checkbox", { name: "Select Demo lead" })).toBeVisible();
   expect(leadReads()).toBe(initialReads);
@@ -234,7 +243,7 @@ test("dashboard summary refreshes live after lead stage mutation", async ({ page
   await page.getByRole("option", { name: /Lost/ }).click();
   await dialog.getByRole("button", { name: /Update 1 Lead/ }).click();
 
-  await page.getByRole("link", { name: "Admin dashboard", exact: true }).click();
+  await page.goBack();
   await expect(page.getByRole("heading", { name: "Admin Dashboard", exact: true })).toBeVisible();
   await expect.poll(() => summaryReads).toBeGreaterThan(1);
   expect(errors).toEqual([]);

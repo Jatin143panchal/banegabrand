@@ -1,3 +1,4 @@
+import type { Tables } from "@/integrations/supabase/types";
 import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -9,24 +10,23 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useSettingsQuery, useSettingsInsert, useSettingsUpdate, useSettingsDelete } from "@/hooks/useSettings";
 import { useConfirm } from "@/components/ConfirmDialog";
 import {
-  Building2, HelpCircle, LayoutDashboard, Menu, Upload, Bot, FileText, Mail,
+  Building2, HelpCircle, LayoutDashboard, Menu, Upload, FileText, Mail,
   Target, ListChecks, FolderOpen, Wallet, Boxes, ScrollText, FormInput, Wrench,
   Plus, Trash2, Edit, Loader2, Check, X
 } from "lucide-react";
 
 // ---------- Generic CRUD list component ----------
-function CrudSection<T extends { id: string; is_active?: boolean }>({
+function CrudSection<T extends { id: string; user_id?: string; created_at?: string; updated_at?: string }>({
   title, description, icon: Icon, table, columns, renderForm, renderRow, showRow,
 }: {
-  title: string; description: string; icon: any;
+  title: string; description: string; icon: typeof Building2;
   table: Parameters<typeof useSettingsQuery>[0];
   columns: string[];
   showRow?: (item: T) => boolean;
-  renderForm: (values: Record<string, any>, set: (v: Record<string, any>) => void) => React.ReactNode;
+  renderForm: (values: Partial<T>, set: (v: Partial<T>) => void) => React.ReactNode;
   renderRow: (item: T) => React.ReactNode[];
 }) {
   const { data: records = [], isLoading, isError, error, refetch } = useSettingsQuery<T>(table);
@@ -36,7 +36,7 @@ function CrudSection<T extends { id: string; is_active?: boolean }>({
   const del = useSettingsDelete(table);
   const confirmAction = useConfirm();
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState<Record<string, any>>({});
+  const [form, setForm] = useState<Partial<T>>({});
   const [editId, setEditId] = useState<string | null>(null);
 
   const handleSave = () => {
@@ -48,9 +48,9 @@ function CrudSection<T extends { id: string; is_active?: boolean }>({
   };
 
   const handleEdit = (item: T) => {
-    const { id, user_id, created_at, updated_at, ...rest } = item as any;
+    const { id, user_id, created_at, updated_at, ...rest } = item;
     setEditId(id);
-    setForm(rest);
+    setForm(rest as Partial<T>);
     setOpen(true);
   };
 
@@ -232,7 +232,7 @@ function CompanySection() {
 // ---- Lead Sources ----
 function LeadSourceSection() {
   return (
-    <CrudSection<any>
+    <CrudSection<Tables<"lead_sources">>
       title="Lead Sources" description="Manage where your leads come from" icon={Target} table="lead_sources"
       columns={["Name", "Status"]}
       renderForm={(v, set) => (
@@ -275,7 +275,7 @@ function LeadStatusSection() {
 // ---- Categories ----
 function CategoriesSection() {
   return (
-    <CrudSection<any>
+    <CrudSection<Tables<"categories">>
       title="Categories" description="Organize leads and expenses by category" icon={FolderOpen} table="categories" showRow={item => !["contact", "contacts", "helpdesk"].includes(item.type)}
       columns={["Name", "Type", "Status"]}
       renderForm={(v, set) => (
@@ -307,7 +307,7 @@ function CategoriesSection() {
 // ---- Expense Head ----
 function ExpenseHeadSection() {
   return (
-    <CrudSection<any>
+    <CrudSection<Tables<"expense_heads">>
       title="Expense Heads" description="Define expense categories for tracking" icon={Wallet} table="expense_heads"
       columns={["Name", "Description", "Status"]}
       renderForm={(v, set) => (
@@ -329,7 +329,7 @@ function ExpenseHeadSection() {
 // ---- Templates ----
 function TemplatesSection() {
   return (
-    <CrudSection<any>
+    <CrudSection<Tables<"templates">>
       title="Templates" description="Create email, SMS, and WhatsApp templates" icon={FileText} table="templates"
       columns={["Name", "Type", "Subject", "Status"]}
       renderForm={(v, set) => (
@@ -363,13 +363,13 @@ function TemplatesSection() {
 
 // ---- Email Settings ----
 function EmailSettingSection() {
-  const { data = [], isLoading } = useSettingsQuery<any>("email_settings");
+  const { data = [], isLoading } = useSettingsQuery<Tables<"email_settings">>("email_settings");
   const insert = useSettingsInsert("email_settings");
   const update = useSettingsUpdate("email_settings");
   const existing = data[0];
-  const [form, setForm] = useState<Record<string, any>>({});
+  const [form, setForm] = useState<Partial<Tables<"email_settings">>>({});
   const f = existing ? { ...existing, ...form } : form;
-  const set = (k: string, v: any) => setForm({ ...form, [k]: v });
+  const set = <K extends keyof Tables<"email_settings">,>(k: K, v: Tables<"email_settings">[K]) => setForm({ ...form, [k]: v });
 
   const handleSave = () => {
     if (existing) {
@@ -409,7 +409,7 @@ function EmailSettingSection() {
 // ---- Custom Fields ----
 function CustomFieldsSection() {
   return (
-    <CrudSection<any>
+    <CrudSection<Tables<"custom_fields">>
       title="Custom Fields" description="Add custom fields to any module" icon={FormInput} table="custom_fields" showRow={item => !["contacts", "quotations", "reports", "helpdesk", "messenger", "holidays", "digilocker"].includes(item.module?.toLowerCase())}
       columns={["Field Name", "Module", "Type", "Required"]}
       renderForm={(v, set) => (
@@ -441,7 +441,7 @@ function CustomFieldsSection() {
             </Select>
           </div>
           {v.field_type === "dropdown" && (
-            <div className="grid gap-2"><Label>Options (comma separated)</Label><Input value={v.field_options?.join?.(", ") || ""} onChange={e => set({ ...v, field_options: e.target.value.split(",").map((s: string) => s.trim()) })} /></div>
+            <div className="grid gap-2"><Label>Options (comma separated)</Label><Input value={Array.isArray(v.field_options) ? v.field_options.join(", ") : ""} onChange={e => set({ ...v, field_options: e.target.value.split(",").map((s: string) => s.trim()) })} /></div>
           )}
           <div className="grid gap-2"><Label>Sort Order</Label><Input type="number" value={v.sort_order || 0} onChange={e => set({ ...v, sort_order: parseInt(e.target.value) })} /></div>
           <div className="flex items-center gap-2"><Switch checked={v.is_required || false} onCheckedChange={c => set({ ...v, is_required: c })} /><Label>Required</Label></div>
@@ -460,7 +460,7 @@ function CustomFieldsSection() {
 // ---- Services ----
 function ServicesSection() {
   return (
-    <CrudSection<any>
+    <CrudSection<Tables<"services">>
       title="Services" description="Manage your service catalog" icon={Wrench} table="services"
       columns={["Name", "Price", "Unit", "Status"]}
       renderForm={(v, set) => (
@@ -486,7 +486,7 @@ function ServicesSection() {
 
 // ---- Modules ----
 function ModulesSection() {
-  const { data = [], isLoading } = useSettingsQuery<any>("modules");
+  const { data = [], isLoading } = useSettingsQuery<Tables<"modules">>("modules");
   const insert = useSettingsInsert("modules");
   const update = useSettingsUpdate("modules");
 
@@ -497,7 +497,7 @@ function ModulesSection() {
   ];
 
   const getModuleState = (slug: string) => {
-    const found = data.find((m: any) => m.slug === slug);
+    const found = data.find(m => m.slug === slug);
     return found ? found.is_enabled : true;
   };
 
@@ -519,7 +519,7 @@ function ModulesSection() {
                 <Switch
                   checked={getModuleState(mod.slug)}
                   onCheckedChange={(checked) => {
-                    const existing = data.find((m: any) => m.slug === mod.slug);
+                    const existing = data.find(m => m.slug === mod.slug);
                     if (existing) {
                       update.mutate({ id: existing.id, is_enabled: checked });
                     } else {
@@ -539,7 +539,7 @@ function ModulesSection() {
 // ---- Terms & Conditions ----
 function TermsSection() {
   return (
-    <CrudSection<any>
+    <CrudSection<Tables<"terms_conditions">>
       title="Terms & Conditions" description="Manage invoice terms and conditions" icon={ScrollText} table="terms_conditions"
       columns={["Title", "Default", "Status"]}
       renderForm={(v, set) => (
@@ -560,7 +560,7 @@ function TermsSection() {
 
 // ---- Dashboard Columns ----
 function DashboardColumnsSection() {
-  const { data = [], isLoading } = useSettingsQuery<any>("dashboard_columns");
+  const { data = [], isLoading } = useSettingsQuery<Tables<"dashboard_columns">>("dashboard_columns");
   const insert = useSettingsInsert("dashboard_columns");
   const update = useSettingsUpdate("dashboard_columns");
 
@@ -572,7 +572,7 @@ function DashboardColumnsSection() {
   ];
 
   const getColState = (name: string) => {
-    const found = data.find((c: any) => c.column_name === name);
+    const found = data.find(c => c.column_name === name);
     return found ? found.is_visible : true;
   };
 
@@ -591,7 +591,7 @@ function DashboardColumnsSection() {
                 <Switch
                   checked={getColState(col.name)}
                   onCheckedChange={(checked) => {
-                    const existing = data.find((c: any) => c.column_name === col.name);
+                    const existing = data.find(c => c.column_name === col.name);
                     if (existing) {
                       update.mutate({ id: existing.id, is_visible: checked });
                     } else {

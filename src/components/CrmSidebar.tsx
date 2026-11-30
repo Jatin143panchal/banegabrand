@@ -1,5 +1,5 @@
- import { preloadSidebarPage } from "@/lib/sidebarPages";
-import { BriefcaseBusiness, CalendarClock, CalendarRange, CheckSquare2, ClipboardList, LayoutGrid, ListTodo, MessageSquare, Settings, ShieldCheck, UserCircle, Users } from "lucide-react";
+import { preloadSidebarPage } from "@/lib/sidebarPages";
+import { BriefcaseBusiness, LayoutGrid, UserCircle, Users } from "lucide-react";
 import { useLocation } from "react-router-dom";
 import { canOpenCrmPage } from "@/lib/roles";
 import { NavLink } from "@/components/NavLink";
@@ -9,26 +9,15 @@ const groups = [
   {
     label: "Workspace", links: [
       { title: "Leads", url: "/leads", icon: LayoutGrid },
-      { title: "My tasks", url: "/my-tasks", icon: CheckSquare2 },
       { title: "Projects", url: "/projects", icon: BriefcaseBusiness },
     ]
   },
 ];
-const projectWorkspaceLinks = [
-  // { title: "Project Tasks", url: "/projects?view=my_tasks", icon: ClipboardList, adminOnly: false },
-  // { title: "Calendar", url: "/projects?view=task_calendar", icon: CalendarRange, adminOnly: false },
-  // { title: "Assignment", url: "/projects?view=task_assignment", icon: Users, adminOnly: true },
-  // { title: "Team Chat", url: "/projects?view=chat", icon: MessageSquare, adminOnly: false },
-  // { title: "Work Schedule", url: "/projects?view=schedule", icon: CalendarClock, adminOnly: false },
-];
 const management = [
-  // { title: "Admin dashboard", url: "/admin", icon: ShieldCheck },
   { title: "Create Employee", url: "/admin/users", icon: Users },
-  // { title: "Assign tasks", url: "/admin/tasks", icon: ListTodo },
 ];
 const account = [
   { title: "My profile", url: "/profile", icon: UserCircle },
-  // { title: "Settings", url: "/settings", icon: Settings },
 ];
 
 export function CrmSidebar({ roles }: { roles: readonly string[] }) {
@@ -36,12 +25,8 @@ export function CrmSidebar({ roles }: { roles: readonly string[] }) {
   const { pathname, search } = useLocation();
   const collapsed = !isMobile && state === "collapsed";
   const admin = roles.includes("admin") || roles.includes("owner");
-  const visibleProjectLinks = projectWorkspaceLinks
-    .filter((item) => !item.adminOnly || admin)
-    .map(({ title, url, icon }) => ({ title, url, icon }));
   const sections = [
     ...groups,
-    { label: "Project Hub", links: visibleProjectLinks },
     ...(admin ? [{ label: "Management", links: management }] : []),
   ];
   const isLinkActive = (url: string) => {
@@ -70,7 +55,12 @@ export function CrmSidebar({ roles }: { roles: readonly string[] }) {
     </SidebarHeader>
     <SidebarContent>{sections.map(({ label, links }) => {
       const visible = links.filter(link => canOpenCrmPage(roles, link.url));
-      return visible.length > 0 && <SidebarGroup key={label}><SidebarGroupLabel>{label}</SidebarGroupLabel>{menu(visible)}</SidebarGroup>;
+      return visible.length > 0 && (
+        <SidebarGroup key={label} aria-label={label}>
+          {!collapsed && <SidebarGroupLabel>{label}</SidebarGroupLabel>}
+          {menu(visible)}
+        </SidebarGroup>
+      );
     })}</SidebarContent>
     {!roles.includes("telecaller") && <SidebarFooter className="border-t border-sidebar-border">{menu(account)}</SidebarFooter>}
   </Sidebar>;

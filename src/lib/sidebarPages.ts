@@ -1,6 +1,5 @@
 export const sidebarPages = {
   "/leads": () => import("@/pages/Leads"),
-  "/my-tasks": () => import("@/pages/MyTasks"),
   "/projects": () => import("@/pages/Projects"),
   "/settings": () => import("@/pages/Settings"),
   "/admin": () => import("@/pages/AdminDashboard"),

@@ -16,11 +16,19 @@ import {
   fetchDashboardSummaryWithFallback,
   fetchEmployeeFollowupCountsWithFallback,
   isMissingFunctionError,
+  isMissingTableError,
   setPrimaryRoleWithFallback,
   updateEmployeeWithFallback,
 } from "@/lib/supabaseFallbacks";
 
 describe("supabase RPC fallbacks", () => {
+  it("detects PostgREST and Postgres missing-table errors without retrying", () => {
+    expect(isMissingTableError({ code: "PGRST205", message: "Could not find the table 'public.project_tasks' in the schema cache" })).toBe(true);
+    expect(isMissingTableError({ code: "42P01", message: "relation \"project_tasks\" does not exist" })).toBe(true);
+    expect(isMissingTableError({ code: "500", message: "Internal error" })).toBe(false);
+    expect(isMissingTableError(null)).toBe(false);
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
   });

@@ -1,5 +1,6 @@
+import { errorMessage } from "@/lib/errorMessage";
 import { useMyProfile } from "@/hooks/useMyProfile";
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useState, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useUserRoles } from "@/hooks/useAdmin";
@@ -153,10 +154,10 @@ export default function Profile() {
         profile.update({ avatar_url: publicUrl });
         toast({ title: "Photo updated successfully" });
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast({
         title: "Upload error",
-        description: err?.message || "Something went wrong",
+        description: errorMessage(err, "Something went wrong"),
         variant: "destructive",
       });
     } finally {
@@ -188,10 +189,10 @@ export default function Profile() {
         }
         toast({ title: "Photo removed" });
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast({
         title: "Error",
-        description: err?.message || "Could not remove photo",
+        description: errorMessage(err, "Could not remove photo"),
         variant: "destructive",
       });
     } finally {

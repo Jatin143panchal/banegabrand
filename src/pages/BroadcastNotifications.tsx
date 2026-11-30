@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useIsAdmin } from "@/hooks/useAdmin";
@@ -30,7 +30,7 @@ export default function BroadcastNotifications() {
   const [loadingRecipients, setLoadingRecipients] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const loadRecipients = () => {
+  const loadRecipients = useCallback(() => {
     setLoadingRecipients(true);
     setLoadError(null);
     supabase.from("profiles").select("user_id, display_name, avatar_url").then(({ data, error }) => {
@@ -38,17 +38,18 @@ export default function BroadcastNotifications() {
       else setEmployees((data ?? []).filter((p) => p.user_id !== user?.id));
       setLoadingRecipients(false);
     });
-  };
+  }, [user?.id]);
 
   useEffect(() => {
-    loadRecipients();
-  }, [user?.id]);
+    if (canSend) loadRecipients();
+  }, [canSend, loadRecipients]);
 
   if (!canSend) return <Navigate to="/" replace />;
 
   const toggle = (id: string) => {
     const s = new Set(selected);
-    s.has(id) ? s.delete(id) : s.add(id);
+    if (s.has(id)) s.delete(id);
+    else s.add(id);
     setSelected(s);
   };
 

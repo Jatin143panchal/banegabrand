@@ -15,7 +15,6 @@ const AdminDashboard = lazy(sidebarPages["/admin"]);
 const TaskAssignment = lazy(sidebarPages["/admin/tasks"]);
 const TeamRoles = lazy(() => import("./pages/TeamRoles"));
 const Profile = lazy(sidebarPages["/profile"]);
-const MyTasks = lazy(sidebarPages["/my-tasks"]);
 const TeamTaskReport = lazy(() => import("./pages/TeamTaskReport"));
 const BroadcastNotifications = lazy(() => import("./pages/BroadcastNotifications"));
 const EmployeeDirectory = lazy(() => import("./pages/EmployeeDirectory"));
@@ -83,7 +82,7 @@ function ProtectedRoutes() {
           <Route path="/projects/:projectId" element={<Projects />} />
           <Route path="/projects/:projectId/:tabName" element={<Projects />} />
           <Route path="/profile" element={<Profile />} />
-          <Route path="/my-tasks" element={<MyTasks />} />
+          <Route path="/my-tasks" element={<Navigate to="/leads" replace />} />
           <Route path="/team-tasks" element={<RoleGuard allowed={[...adminRoles]}><TeamTaskReport /></RoleGuard>} />
           <Route path="/settings" element={<Settings />} />
           <Route path="/admin" element={<RoleGuard allowed={[...adminRoles]}><AdminDashboard /></RoleGuard>} />

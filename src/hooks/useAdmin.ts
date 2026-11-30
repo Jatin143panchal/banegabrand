@@ -81,7 +81,7 @@ export function useAllProfiles() {
             const rows = JSON.parse(cached);
             if (Array.isArray(rows)) return rows;
           }
-        } catch (e) {}
+        } catch { /* Ignore an unavailable or malformed profile cache. */ }
       }
       return undefined;
     },

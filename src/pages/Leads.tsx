@@ -1,3 +1,5 @@
+import type { TablesInsert, TablesUpdate } from "@/integrations/supabase/types";
+import { errorMessage } from "@/lib/errorMessage";
 import { mergeLeadChanges, type LeadChange } from "@/lib/mergeLeadChanges";
 import {
   type LeadSection,
@@ -31,19 +33,16 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   Plus, Search, Loader2, Upload, FileSpreadsheet, Trash2, Edit, Eye,
   Download, X, UserCheck, CheckSquare, Users, Phone, Mail,
-  MessageCircle, Calendar, TrendingUp, Flag, XCircle,
+  MessageCircle, Calendar, Flag, XCircle,
   Flame, Snowflake, Sun, ChevronLeft, ChevronRight,
-  AlertTriangle, RefreshCw, CheckCircle2, ArrowRight, Radio, BarChart3,
-  PieChart, PieChartIcon, ChartColumn, ShieldCheck,
-  PhoneCall, Layers, ChevronDown, ChevronUp, RotateCcw
+  AlertTriangle, CheckCircle2, ShieldCheck,
+  PhoneCall, Layers, SlidersHorizontal, ChevronDown, ChevronUp, RotateCcw
 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import LeadCommentsPanel from "@/components/LeadCommentsPanel";
 import { Constants, type Database } from "@/integrations/supabase/types";
-import { isToday, isPast, isFuture, subDays, format, startOfDay } from "date-fns";
+import { isToday, subDays, format } from "date-fns";
 import { toast } from "sonner";
-
-
 
 // ── Stages config ─────────────────────────────────────────────────────────────
 const DEFAULT_LEAD_STAGE = "new";
@@ -144,19 +143,15 @@ interface DbLead {
   claimed_from_pool?: boolean | null;
 }
 
-
 // ── Follow-up urgency config ──
 const FOLLOWUP_BUCKETS = [
   { value: "overdue", label: "Overdue",   color: "#ef4444", bg: "#fef2f2", icon: "⏰" },
   { value: "today",   label: "Today",     color: "#f97316", bg: "#fff7ed", icon: "📅" },
   { value: "upcoming",label: "Upcoming",  color: "#3b82f6", bg: "#eff6ff", icon: "🔜" },
-];
-
-let cachedTodayDate = "";
-let cachedTodayStart = 0;
+] as const;
 
 /** Safari/WebKit & cross-browser safe date parser */
-export function parseSafeDate(dateInput: any): Date | null {
+export function parseSafeDate(dateInput: unknown): Date | null {
   if (!dateInput) return null;
   if (dateInput instanceof Date) {
     return isNaN(dateInput.getTime()) ? null : dateInput;
@@ -180,7 +175,7 @@ export function parseSafeDate(dateInput: any): Date | null {
 }
 
 /** Formats dates safely without throwing RangeError in Safari/WebKit */
-export function safeFormatDate(dateInput: any, fmt = "dd MMM yyyy", fallback = "-"): string {
+export function safeFormatDate(dateInput: unknown, fmt = "dd MMM yyyy", fallback = "-"): string {
   const d = parseSafeDate(dateInput);
   if (!d) return fallback;
   try {
@@ -188,15 +183,6 @@ export function safeFormatDate(dateInput: any, fmt = "dd MMM yyyy", fallback = "
   } catch {
     return fallback;
   }
-}
-
-function getTodayStartTime(): number {
-  const dateStr = new Date().toDateString();
-  if (dateStr !== cachedTodayDate) {
-    cachedTodayDate = dateStr;
-    cachedTodayStart = startOfDay(new Date()).getTime();
-  }
-  return cachedTodayStart;
 }
 
 function getFollowupBucket(nextCallDate: string | null | undefined): "overdue" | "today" | "upcoming" | null {
@@ -326,7 +312,7 @@ function LeadSearch({ initialValue, onSearch }: { initialValue: string; onSearch
     const timer = window.setTimeout(() => onSearch(value), 150);
     return () => window.clearTimeout(timer);
   }, [value, onSearch]);
-  return <Input aria-label="Search leads" placeholder="Search leads..." value={value} onChange={event => setValue(event.target.value)} className="pl-9" />;
+  return <Input aria-label="Search leads" placeholder="Search by name, company, phone or email" value={value} onChange={event => setValue(event.target.value)} className="pl-9" />;
 }
 
 function FollowUpSection({
@@ -424,7 +410,7 @@ function FollowUpSection({
             return (
               <button
                 key={b.value}
-                onClick={() => setBucketFilter(active ? "all" : (b.value as any))}
+                onClick={() => setBucketFilter(active ? "all" : b.value)}
                 className="flex items-center gap-2 px-3 py-1.5 rounded-lg border-2 transition-all text-sm"
                 style={{ 
                   borderColor: active ? b.color : (isUrgent ? "#f97316" : "#e2e8f0"), 
@@ -688,6 +674,13 @@ function BulkStageChangeDialog({
 }
 
 // ── Main Component ───────────────────────────────────────────────────────────
+const EMPTY_LEAD_FORM = {
+  name: "", email: "", phone: "", company: "", source: "Website", value: "",
+  lead_type: "Herbal & Ayurvedic", address: "", cx_comment: "",
+  budget: "₹50k - ₹1l", stage: DEFAULT_LEAD_STAGE, sub_stage: "", remark: "",
+  temperature: "warm",
+};
+
 export default function Leads() {
   const { user } = useAuth();
   const { data: canAssign, isLoading: rolesLoading } = useCanAssignTasks();
@@ -748,7 +741,6 @@ export default function Leads() {
   canAssignRef.current = canAssign;
   const userRef = useRef(user);
   userRef.current = user;
-
 
   const activeFetch = useRef(0);
   const fetchController = useRef<AbortController | null>(null);
@@ -856,7 +848,6 @@ export default function Leads() {
         // Increment offset by total rows requested in this wave
         currentOffset += waveRanges.length * BATCH_SIZE;
 
-
         if (hitLastBatch || (typeof totalCount === "number" && currentOffset >= totalCount)) {
           hasMore = false;
         }
@@ -891,7 +882,7 @@ export default function Leads() {
     else refresh();
     return () => {
       window.clearTimeout(timer);
-      activeFetch.current++;
+      activeFetch.current = activeFetch.current + 1;
       fetchController.current?.abort();
     };
   }, [user?.id, rolesLoading, queryClient, queryKey, syncKey, fetchLeads]);
@@ -982,7 +973,7 @@ export default function Leads() {
   const [selectedIds, setSelectedIds]       = useState<Set<string>>(new Set());
   const [bulkAssignTo, setBulkAssignTo]     = useState("");
   const [empModalOpen, setEmpModalOpen]     = useState(false);
-  const [uploadPreview, setUploadPreview]   = useState<any[]>([]);
+  const [uploadPreview, setUploadPreview]   = useState<Omit<TablesInsert<"leads">, "user_id">[]>([]);
   const [uploading, setUploading]           = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   
@@ -1010,14 +1001,7 @@ export default function Leads() {
     converted: "✅ Converted Leads",
   };
 
-  const emptyForm = {
-    name: "", email: "", phone: "", company: "", source: "Website", value: "",
-    lead_type: "Herbal & Ayurvedic", address: "", cx_comment: "",
-    budget: "₹50k - ₹1l", stage: DEFAULT_LEAD_STAGE, sub_stage: "", remark: "",
-    temperature: "warm",
-  };
-  const [form, setForm] = useState(emptyForm);
-
+  const [form, setForm] = useState(EMPTY_LEAD_FORM);
 
   const invalidateDashboardCounts = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["admin", "dashboard-summary"] });
@@ -1053,11 +1037,11 @@ export default function Leads() {
       logActivity(leadId, "updated", `Marked as lost - Reason: ${reason}`);
       invalidateDashboardCounts();
       toast.success("Lead marked as lost");
-    } catch (error: any) {
-      toast.error(error.message || "Failed to mark lead as lost");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to mark lead as lost"));
       await fetchLeads(true);
     }
-  }, [detailLead, logActivity, fetchLeads, invalidateDashboardCounts]);
+  }, [detailLead, logActivity, fetchLeads, invalidateDashboardCounts, setLeads]);
 
   const assignLead = useMutation({
     mutationFn: async ({ id, assigned_to }: { id: string; assigned_to: string }) => {
@@ -1104,7 +1088,7 @@ export default function Leads() {
     id ? profileNames.get(id) ?? "Unknown" : "Unassigned", [profileNames]);
 
   const handleUpdateStageFromDetail = useCallback(async (id: string, stage: string, subStage: string) => {
-    const updateData: any = { 
+    const updateData: Pick<TablesUpdate<"leads">, "stage" | "sub_stage" | "status" | "business_status"> = { 
       stage, 
       sub_stage: subStage,
     };
@@ -1119,7 +1103,6 @@ export default function Leads() {
       updateData.status = "lost";
       updateData.business_status = "no-go";
     } else if (existingLead) {
-      updateData.status = existingLead.status || stage;
       if (!isDeletedLead(existingLead)) updateData.business_status = "active";
     }
 
@@ -1139,12 +1122,12 @@ export default function Leads() {
       toast.success(`Stage updated to ${formatStageLabel(stage)}`);
       logActivity(id, "updated", `Stage: ${stage}${subStage ? `, Sub-Stage: ${subStage}` : ''}`);
       invalidateDashboardCounts();
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error("Stage update error:", error);
-      toast.error(error.message || "Failed to update stage");
+      toast.error(errorMessage(error, "Failed to update stage"));
       await fetchLeads(true);
     }
-  }, [leads, detailLead, logActivity, fetchLeads, invalidateDashboardCounts]);
+  }, [leads, detailLead, logActivity, fetchLeads, invalidateDashboardCounts, setLeads]);
 
   const openLeadDetail = useCallback((lead: DbLead) => {
     setDetailLead(lead);
@@ -1196,16 +1179,16 @@ export default function Leads() {
         setLeads(prev => dedupeLeads([{ ...data, stage: data.stage === "New" ? "new" : data.stage }, ...prev]));
       }
       
-      setForm(emptyForm);
+      setForm(EMPTY_LEAD_FORM);
       setDialogOpen(false);
       invalidateDashboardCounts();
       toast.success("Lead added & assigned to you");
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error("Add lead error:", error);
-      toast.error(error.message || "Failed to add lead");
+      toast.error(errorMessage(error, "Failed to add lead"));
       await fetchLeads(true);
     }
-  }, [form, fetchLeads, emptyForm, user?.id, invalidateDashboardCounts]);
+  }, [form, fetchLeads, user?.id, invalidateDashboardCounts, setLeads]);
 
   const handleBulkDelete = useCallback(async () => {
     if (selectedIds.size === 0) return;
@@ -1235,10 +1218,10 @@ export default function Leads() {
           ? `${ids.length} lead${ids.length > 1 ? "s" : ""} permanently deleted`
           : `${ids.length} lead${ids.length > 1 ? "s" : ""} moved to Deleted Leads`
       );
-    } catch (error: any) {
+    } catch (error: unknown) {
       setLeads(previousLeads);
       console.error("Bulk delete error:", error);
-      toast.error(error.message || "Failed to delete leads");
+      toast.error(errorMessage(error, "Failed to delete leads"));
       await fetchLeads(true);
     }
   }, [selectedIds, leads, section, fetchLeads, setLeads, invalidateDashboardCounts]);
@@ -1262,9 +1245,9 @@ export default function Leads() {
       }
       invalidateDashboardCounts();
       toast.success(`${ids.length} lead${ids.length > 1 ? "s" : ""} restored`);
-    } catch (error: any) {
+    } catch (error: unknown) {
       setLeads(previousLeads);
-      toast.error(error.message || "Failed to restore leads");
+      toast.error(errorMessage(error, "Failed to restore leads"));
       await fetchLeads(true);
     }
   }, [selectedIds, leads, fetchLeads, setLeads, invalidateDashboardCounts]);
@@ -1276,7 +1259,7 @@ export default function Leads() {
     if (["converted", "lost"].includes(stage) && leadsRef.current.some(l => selectedIds.has(l.id) && l.assigned_to && dueFollowup(l, crmToday()))) { toast.error("Selected leads include a pending follow-up. Log the call first."); return; }
     setBulkStageDialogOpen(false);
     
-    const updateData: any = { 
+    const updateData: Pick<TablesUpdate<"leads">, "stage" | "sub_stage" | "status" | "business_status"> = { 
       stage: stage,
       sub_stage: subStage || null,
     };
@@ -1320,12 +1303,12 @@ export default function Leads() {
       ids.forEach(id => {
         logActivity(id, "updated", `Bulk stage changed to: ${stage}${subStage ? `, Sub-Stage: ${subStage}` : ''}`);
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error("Bulk stage change error:", error);
-      toast.error(error.message || "Failed to update stages");
+      toast.error(errorMessage(error, "Failed to update stages"));
       await fetchLeads(true);
     }
-  }, [selectedIds, logActivity, fetchLeads, invalidateDashboardCounts]);
+  }, [selectedIds, logActivity, fetchLeads, invalidateDashboardCounts, setLeads]);
 
   const filterPresetOptions = useMemo(() => ({
     all: () => true,
@@ -1445,7 +1428,8 @@ export default function Leads() {
   const toggleSelect = useCallback((id: string) => {
     setSelectedIds(prev => {
       const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
   }, []);
@@ -1465,23 +1449,26 @@ export default function Leads() {
         const data = evt.target?.result;
         const workbook = XLSX.read(data, { type: "binary" });
         const sheet = workbook.Sheets[workbook.SheetNames[0]];
-        const jsonData = XLSX.utils.sheet_to_json<any>(sheet);
-        const mapped = jsonData.map((row: any) => ({
-          name:       row.Name || row.name || row["Full Name"] || row["Lead Name"] || "",
-          email:      row.Email || row.email || row["Email Address"] || "",
-          phone:      String(row.Number || row.Phone || row.phone || row["Mobile"] || row["Phone Number"] || ""),
-          company:    row.Company || row.company || row["Company Name"] || row["Organization"] || "",
-          source:     row.Source || row.source || row["Lead Source"] || "Excel Import",
-          value:      Number(row.Value || row.value || row["Deal Value"] || 0),
-          lead_type:  row["Lead Type"] || row["Lead type"] || row.lead_type || "",
-          address:    row.Address || row.address || "",
-          cx_comment: row["CX Comment"] || row.cx_comment || row.Comment || "",
-          budget:     row.Budget || row.budget || "",
-          stage:      "new",
-          sub_stage:  "",
-          remark:     row.Remark || row.remark || row.Remarks || "",
-          temperature: row.Temperature || row.temperature || row["Lead Temperature"] || "warm",
-        })).filter((r: any) => r.name);
+        const jsonData = XLSX.utils.sheet_to_json<Record<string, string | number>>(sheet);
+        const mapped = jsonData.map(cells => {
+          const row = Object.fromEntries(Object.entries(cells).map(([key, value]) => [key, String(value ?? "").trim()]));
+          return {
+            name:       row.Name || row.name || row["Full Name"] || row["Lead Name"] || "",
+            email:      row.Email || row.email || row["Email Address"] || "",
+            phone:      String(row.Number || row.Phone || row.phone || row["Mobile"] || row["Phone Number"] || ""),
+            company:    row.Company || row.company || row["Company Name"] || row["Organization"] || "",
+            source:     row.Source || row.source || row["Lead Source"] || "Excel Import",
+            value:      Number(row.Value || row.value || row["Deal Value"] || 0),
+            lead_type:  row["Lead Type"] || row["Lead type"] || row.lead_type || "",
+            address:    row.Address || row.address || "",
+            cx_comment: row["CX Comment"] || row.cx_comment || row.Comment || "",
+            budget:     row.Budget || row.budget || "",
+            stage:      "new",
+            sub_stage:  "",
+            remark:     row.Remark || row.remark || row.Remarks || "",
+            temperature: row.Temperature || row.temperature || row["Lead Temperature"] || "warm",
+          };
+        }).filter(r => r.name);
         setUploadPreview(mapped);
         if (mapped.length === 0)
           toast.error("No valid leads found");
@@ -1499,7 +1486,7 @@ export default function Leads() {
     let skipped = 0;
 
     // No duplicate check — DB mein pehle se same email/phone ho to bhi naya lead add hoga
-    const toInsert: any[] = [];
+    const toInsert: TablesInsert<"leads">[] = [];
 
     for (const lead of uploadPreview) {
       const leadName = String(lead.name ?? "").trim();
@@ -1600,7 +1587,6 @@ export default function Leads() {
     }
     setEditLead(null);
 
-    
     try {
       const { error } = await supabase
         .from("leads")
@@ -1629,12 +1615,12 @@ export default function Leads() {
       invalidateDashboardCounts();
       toast.success("Lead updated");
       logActivity(updated.id, "updated", `Updated lead details`);
-    } catch (error: any) {
+    } catch (error: unknown) {
       if (previous) {
         setLeads(prev => prev.map(l => (l.id === previous.id ? previous : l)));
       }
       console.error("Update error:", error);
-      toast.error(error.message || "Failed to update lead");
+      toast.error(errorMessage(error, "Failed to update lead"));
     }
   }, [editLead, leads, detailLead, logActivity, setLeads, invalidateDashboardCounts]);
 
@@ -1670,9 +1656,9 @@ export default function Leads() {
       if (error) throw error;
       invalidateDashboardCounts();
       if (!permanent) logActivity(id, "updated", "Moved lead to Deleted Leads");
-    } catch (error: any) {
+    } catch (error: unknown) {
       setLeads(prev => (permanent ? [target, ...prev] : prev.map(l => (l.id === id ? target : l))));
-      toast.error(error.message || "Failed to delete lead");
+      toast.error(errorMessage(error, "Failed to delete lead"));
     }
   }, [leads, detailLead, section, logActivity, setLeads, confirmAction, invalidateDashboardCounts]);
 
@@ -1696,9 +1682,9 @@ export default function Leads() {
       if (error) throw error;
       invalidateDashboardCounts();
       logActivity(id, "updated", "Restored lead from Deleted Leads");
-    } catch (error: any) {
+    } catch (error: unknown) {
       setLeads(prev => prev.map(l => (l.id === id ? target : l)));
-      toast.error(error.message || "Failed to restore lead");
+      toast.error(errorMessage(error, "Failed to restore lead"));
     }
   }, [leads, detailLead, logActivity, setLeads, invalidateDashboardCounts]);
 
@@ -1717,16 +1703,6 @@ export default function Leads() {
       "Temperature": l.temperature || "Warm",
     }));
   }, [getProfileName]);
-
-  const handleExport = useCallback(async () => {
-    const XLSX = await import("xlsx");
-    const exportData = buildExportRows(leads.filter(l => !isDeletedLead(l)));
-    const ws = XLSX.utils.json_to_sheet(exportData);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Leads");
-    XLSX.writeFile(wb, "leads_export.xlsx");
-    toast.success("Leads exported!");
-  }, [leads, buildExportRows]);
 
   const handleExportByStage = useCallback(async (stage: string, visibleRows?: DbLead[]) => {
     const XLSX = await import("xlsx");
@@ -1771,11 +1747,11 @@ export default function Leads() {
       
       logActivity(leadId, "updated", `Temperature changed to: ${temperature}`);
       toast.success(`Temperature updated to ${temperature.toUpperCase()}`);
-    } catch (error: any) {
-      toast.error(error.message || "Failed to update temperature");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to update temperature"));
       await fetchLeads(true);
     }
-  }, [detailLead, logActivity, fetchLeads]);
+  }, [detailLead, logActivity, fetchLeads, setLeads]);
 
   const matchesEmployeeScope = useCallback(
     (lead: DbLead) => {
@@ -1789,6 +1765,7 @@ export default function Leads() {
   );
 
   const stats = useMemo(() => {
+    let activeLeadCount = 0;
     let totalLeads = 0;
     let totalValue = 0;
     let convertedCount = 0;
@@ -1803,6 +1780,7 @@ export default function Leads() {
 
     for (const l of leads) {
       if (isDeletedLead(l)) continue;
+      activeLeadCount++;
       if (!matchesEmployeeScope(l)) continue;
       totalLeads++;
       if (l.value) totalValue += l.value;
@@ -1823,7 +1801,7 @@ export default function Leads() {
       }
     }
 
-    return { totalLeads, totalValue, convertedCount, lostCount, hotCount, warmCount, coldCount, todayCount, followupCount };
+    return { activeLeadCount, totalLeads, totalValue, convertedCount, lostCount, hotCount, warmCount, coldCount, todayCount, followupCount };
   }, [leads, matchesEmployeeScope]);
 
   // Pre-computed employee lead counts (single pass)
@@ -1965,15 +1943,16 @@ export default function Leads() {
       />
 
       {/* ── Header ── */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Leads</h1>
-          <p className="text-muted-foreground text-sm">Track conversations, assignments and follow-ups.</p>
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-card p-4 sm:p-5">
+        <div className="flex items-center gap-3">
+          <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-accent text-accent-foreground"><Users size={22} aria-hidden="true" /></span>
+          <div><h1 className="text-2xl font-bold tracking-tight">Leads</h1>
+          <p className="text-muted-foreground text-sm">Track conversations, assignments and follow-ups.</p></div>
         </div>
         <div className="flex flex-wrap gap-2 w-full sm:w-auto">
           <div className="flex items-center gap-1.5">
             <Select value={exportStage} onValueChange={setExportStage}>
-              <SelectTrigger className="w-36 h-9"><SelectValue placeholder="Export Stage" /></SelectTrigger>
+              <SelectTrigger aria-label="Stage to export" className="w-36 h-9"><SelectValue placeholder="Export Stage" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All Stages</SelectItem>
                 {LEAD_STAGES.map(s => <SelectItem key={s.value} value={s.value}>{s.icon} {s.label}</SelectItem>)}
@@ -2084,7 +2063,7 @@ export default function Leads() {
                 ].map(f => (
                   <div key={f.key} className="grid gap-2">
                     <Label>{f.label}</Label>
-                    <Input value={(form as any)[f.key]} onChange={e => setForm({ ...form, [f.key]: e.target.value })} />
+                    <Input value={form[f.key as keyof typeof form]} onChange={e => setForm({ ...form, [f.key]: e.target.value })} />
                   </div>
                 ))}
                 <div className="grid gap-2">
@@ -2162,7 +2141,9 @@ export default function Leads() {
 
       {/* ── Stats Cards ── */}
       {syncState !== "ready" && <div role="status" className="text-sm text-muted-foreground">{syncState === "loading" ? "Updating lead totals..." : <>Could not refresh the full list. <button className="text-primary underline" onClick={() => fetchLeads(true)}>Retry</button></>}</div>}
-      <div className="lead-metrics">
+      <section aria-labelledby="leads-summary" className="space-y-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3"><h2 id="leads-summary" className="text-lg font-semibold">Lead overview</h2><p className="text-xs text-muted-foreground">Select a total to filter the lead list.</p></div>
+        <div className="lead-metrics">
         {([
           ["all", "Total leads", stats.totalLeads, Users],
           ["today", "New today", stats.todayCount, Calendar],
@@ -2174,11 +2155,13 @@ export default function Leads() {
         ] as const).map(([key, label, value, Icon]) => (
           <button key={key} aria-pressed={statsFilter === key} onClick={() => {
             setStatsFilter(statsFilter === key ? "all" : key); setSection("directory");
-          }} className="lead-metric">
+          }} className="lead-metric" data-metric={key}>
             <Icon size={16} aria-hidden="true" /><span>{label}</span><strong>{value.toLocaleString()}</strong>
           </button>
         ))}
       </div>
+
+      </section>
 
       <nav className="lead-sections" aria-label="Lead views">
         {([
@@ -2212,7 +2195,6 @@ export default function Leads() {
           </Button>
         </div>
       )}
-
 
       {section === "overview" && <>
       {canAssign && typedProfiles.length > 0 && (
@@ -2351,7 +2333,7 @@ export default function Leads() {
 
       <Card>
         <CardContent className="p-4">
-          <p className="font-semibold text-sm mb-3 text-foreground">Stages</p>
+          <p className="font-semibold text-sm mb-3 text-foreground">Leads by stage</p>
           <div className="flex flex-wrap gap-2">
             {LEAD_STAGES.map(s => {
               const count = stageCounts.get(s.value) || 0;
@@ -2359,6 +2341,7 @@ export default function Leads() {
               return (
                 <button
                   key={s.value}
+                  aria-pressed={active}
                   onClick={() => { setFilterStage(active ? "all" : s.value); setSection("directory"); }}
                   className="flex items-center gap-2 px-3 py-1.5 rounded-lg border-2 transition-all text-sm"
                   style={{
@@ -2382,65 +2365,83 @@ export default function Leads() {
       {section === "followups" && <FollowUpSection leads={leads.filter(l => !isDeletedLead(l) && (canAssign || l.assigned_to === user?.id))} onOpenLead={openLeadDetail} />}
 
       {isLeadTableSection && <Card>
-        <CardHeader className="pb-3">
+        <CardHeader className="gap-2 border-b bg-muted/20 p-4 sm:p-5">
+          <h2 className="text-lg font-semibold">{section === "directory" ? "Lead list" : sectionTitles[section as keyof typeof sectionTitles]}</h2>
           <div className="flex flex-wrap gap-2">
             <div className="relative flex-1 min-w-[160px]">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <LeadSearch key={searchReset} initialValue={search} onSearch={setSearch} />
             </div>
-            <Button variant="outline" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(v => !v)}>Filters{filterCount > 0 && <Badge variant="secondary">{filterCount}</Badge>}</Button>
-            <Button variant="outline" aria-pressed={detailed} onClick={() => setDetailed(v => !v)}>{detailed ? "Compact view" : "All columns"}</Button>
+            <Button variant="outline" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(v => !v)}><SlidersHorizontal className="mr-1.5 h-4 w-4" />Filters{filterCount > 0 && <Badge variant="secondary">{filterCount}</Badge>}</Button>
+            <Button variant="outline" aria-pressed={detailed} onClick={() => setDetailed(v => !v)}><Layers className="mr-1.5 h-4 w-4" />{detailed ? "Show compact view" : "Show all columns"}</Button>
           </div>
-          {filtersOpen && <div className="flex flex-wrap gap-2 rounded-lg border bg-muted/40 p-3">
-            <Select value={filterAssignment} onValueChange={setFilterAssignment}>
-              <SelectTrigger className="w-36"><SelectValue placeholder="Assigned To" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Employees</SelectItem>
-                <SelectItem value="mine">Assigned to Me</SelectItem>
-                <SelectItem value="unassigned">Unassigned</SelectItem>
-              </SelectContent>
-            </Select>
-            <Select value={filterTemperature} onValueChange={setFilterTemperature}>
-              <SelectTrigger className="w-32"><SelectValue placeholder="Temperature" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Temperatures</SelectItem>
-                {LEAD_TEMPERATURE.map(t => (
-                  <SelectItem key={t.value} value={t.value}>
-                    {t.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Select value={filterLeadType} onValueChange={setFilterLeadType}>
-              <SelectTrigger className="w-36"><SelectValue placeholder="Lead Type" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Types</SelectItem>
-                {LEAD_TYPES.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <Select value={filterBudget} onValueChange={setFilterBudget}>
-              <SelectTrigger className="w-32"><SelectValue placeholder="Budget" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Budgets</SelectItem>
-                {BUDGETS.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <div className="flex items-center gap-2 flex-wrap">
-              <Calendar className="h-4 w-4 text-muted-foreground" />
-              <Input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)} className="w-36 text-sm" />
-              <span className="text-xs text-muted-foreground">to</span>
-              <Input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} className="w-36 text-sm" />
+          {filtersOpen && <div className="grid gap-3 rounded-lg border bg-card p-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="grid gap-1.5">
+              <Label htmlFor="leads-filterAssignment">Assignment</Label>
+              <Select value={filterAssignment} onValueChange={setFilterAssignment}>
+                <SelectTrigger id="leads-filterAssignment"><SelectValue placeholder="Assigned To" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Employees</SelectItem>
+                  <SelectItem value="mine">Assigned to Me</SelectItem>
+                  <SelectItem value="unassigned">Unassigned</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
-            <Button variant="outline" size="sm" onClick={clearFilters}>Clear</Button>
-            <Select value={filterPreset} onValueChange={setFilterPreset}>
-              <SelectTrigger className="w-32"><SelectValue placeholder="Quick Filter" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Time</SelectItem>
-                <SelectItem value="today">Today's Leads</SelectItem>
-                <SelectItem value="fresh">Fresh Leads</SelectItem>
-                <SelectItem value="followup">Follow-up Due</SelectItem>
-              </SelectContent>
-            </Select>
+            <div className="grid gap-1.5">
+              <Label htmlFor="leads-filterTemperature">Temperature</Label>
+              <Select value={filterTemperature} onValueChange={setFilterTemperature}>
+                <SelectTrigger id="leads-filterTemperature"><SelectValue placeholder="Temperature" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Temperatures</SelectItem>
+                  {LEAD_TEMPERATURE.map(t => (
+                    <SelectItem key={t.value} value={t.value}>
+                      {t.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="leads-filterLeadType">Lead type</Label>
+              <Select value={filterLeadType} onValueChange={setFilterLeadType}>
+                <SelectTrigger id="leads-filterLeadType"><SelectValue placeholder="Lead Type" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Types</SelectItem>
+                  {LEAD_TYPES.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="leads-filterBudget">Budget</Label>
+              <Select value={filterBudget} onValueChange={setFilterBudget}>
+                <SelectTrigger id="leads-filterBudget"><SelectValue placeholder="Budget" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Budgets</SelectItem>
+                  {BUDGETS.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid min-w-0 gap-1.5">
+              <Label htmlFor="leads-created-From">Created from</Label>
+              <Input id="leads-created-From" type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)} />
+            </div>
+            <div className="grid min-w-0 gap-1.5">
+              <Label htmlFor="leads-created-To">Created through</Label>
+              <Input id="leads-created-To" type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="leads-filterPreset">Quick filter</Label>
+              <Select value={filterPreset} onValueChange={setFilterPreset}>
+                <SelectTrigger id="leads-filterPreset"><SelectValue placeholder="Quick Filter" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Time</SelectItem>
+                  <SelectItem value="today">Today's Leads</SelectItem>
+                  <SelectItem value="fresh">Fresh Leads</SelectItem>
+                  <SelectItem value="followup">Follow-up Due</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <Button variant="ghost" size="sm" className="self-end justify-self-start" onClick={clearFilters}>Clear filters</Button>
           </div>}
 
           {selectedIds.size > 0 && (
@@ -2559,7 +2560,7 @@ export default function Leads() {
           )}
         </CardHeader>
 
-        <CardContent>
+        <CardContent className="p-4 sm:p-5">
           <div className="flex flex-wrap justify-between items-center mb-3 gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-sm font-semibold text-foreground">
@@ -2570,8 +2571,8 @@ export default function Leads() {
                 ) : (
                   <>Showing <span style={{ color: "#f97316" }}>Today's + Follow-up</span> leads: <span className="text-primary">{dashboardLeads.length}</span></>
                 )}
-                {section === "directory" && dashboardLeads.length !== leads.filter(l => !isDeletedLead(l)).length && showAllLeads && (
-                  <span className="text-muted-foreground font-normal"> (filtered from {leads.filter(l => !isDeletedLead(l)).length})</span>
+                {section === "directory" && dashboardLeads.length !== stats.activeLeadCount && showAllLeads && (
+                  <span className="text-muted-foreground font-normal"> (filtered from {stats.activeLeadCount})</span>
                 )}
               </p>
               {section === "directory" && (
@@ -2893,7 +2894,7 @@ export default function Leads() {
           <DialogHeader><DialogTitle>Edit Lead</DialogTitle></DialogHeader>
           {editLead && (
             <div className="grid gap-4 py-4 sm:grid-cols-2">
-              {[{ label: "Name", key: "name" }, { label: "Email", key: "email" }, { label: "Number", key: "phone" }, { label: "Company", key: "company" }, { label: "Address", key: "address" }].map(f => (<div key={f.key} className="grid gap-2"><Label>{f.label}</Label><Input value={(editLead as any)[f.key] || ""} onChange={e => setEditLead({ ...editLead, [f.key]: e.target.value } as DbLead)} /></div>))}
+              {[{ label: "Name", key: "name" }, { label: "Email", key: "email" }, { label: "Number", key: "phone" }, { label: "Company", key: "company" }, { label: "Address", key: "address" }].map(f => (<div key={f.key} className="grid gap-2"><Label>{f.label}</Label><Input value={editLead[f.key as "name" | "email" | "phone" | "company" | "address"] || ""} onChange={e => setEditLead({ ...editLead, [f.key]: e.target.value } as DbLead)} /></div>))}
               <div className="grid gap-2"><Label>Value (₹)</Label><Input type="number" value={editLead.value || 0} onChange={e => setEditLead({ ...editLead, value: Number(e.target.value) })} /></div>
               <div className="grid gap-2"><Label>Lead Type</Label><Select value={editLead.lead_type || ""} onValueChange={v => setEditLead({ ...editLead, lead_type: v })}><SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger><SelectContent>{LEAD_TYPES.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent></Select></div>
               <div className="grid gap-2"><Label>Budget</Label><Select value={editLead.budget || ""} onValueChange={v => setEditLead({ ...editLead, budget: v })}><SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger><SelectContent>{BUDGETS.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent></Select></div>
@@ -2914,7 +2915,6 @@ export default function Leads() {
     </div>
   );
 }
-
 
 function LostLeadDialog({ lead, open, onClose, onConfirm }: {
   lead: DbLead | null;

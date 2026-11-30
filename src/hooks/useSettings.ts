@@ -1,3 +1,4 @@
+import type { TablesInsert, TablesUpdate } from "@/integrations/supabase/types";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
@@ -10,7 +11,7 @@ export function useSettingsQuery<T>(table: SettingsTable) {
   return useQuery({
     queryKey: ["settings", table, user?.id],
     queryFn: async () => {
-      const { data, error } = await supabase.from(table as any).select("*").order("created_at", { ascending: false });
+      const { data, error } = await supabase.from(table).select("*").order("created_at", { ascending: false });
       if (error) throw error;
       return data as T[];
     },
@@ -22,24 +23,24 @@ export function useSettingsInsert(table: SettingsTable) {
   const { user } = useAuth();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (values: Record<string, any>) => {
-      const { error } = await supabase.from(table as any).insert({ ...values, user_id: user!.id } as any);
+    mutationFn: async (values: Record<string, unknown>) => {
+      const { error } = await supabase.from(table).insert<TablesInsert<SettingsTable>>({ ...values, user_id: user!.id } as TablesInsert<SettingsTable>);
       if (error) throw error;
     },
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["settings", table] }); toast.success("Added successfully"); },
-    onError: (e: any) => toast.error(e.message),
+    onError: e => toast.error(e.message),
   });
 }
 
 export function useSettingsUpdate(table: SettingsTable) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async ({ id, ...values }: Record<string, any>) => {
-      const { error } = await supabase.from(table as any).update(values as any).eq("id", id);
+    mutationFn: async ({ id, ...values }: { id: string } & Record<string, unknown>) => {
+      const { error } = await supabase.from(table).update(values as TablesUpdate<SettingsTable>).eq("id", id);
       if (error) throw error;
     },
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["settings", table] }); toast.success("Updated successfully"); },
-    onError: (e: any) => toast.error(e.message),
+    onError: e => toast.error(e.message),
   });
 }
 
@@ -47,10 +48,10 @@ export function useSettingsDelete(table: SettingsTable) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (id: string) => {
-      const { error } = await supabase.from(table as any).delete().eq("id", id);
+      const { error } = await supabase.from(table).delete().eq("id", id);
       if (error) throw error;
     },
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["settings", table] }); toast.success("Deleted successfully"); },
-    onError: (e: any) => toast.error(e.message),
+    onError: e => toast.error(e.message),
   });
 }

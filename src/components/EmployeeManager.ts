@@ -1,6 +1,5 @@
 // services/emailService.ts
 import { dispatchEmail } from "@/services/emailService";
-import { toast } from "sonner";
 
 interface EmailConfig {
   to: string;

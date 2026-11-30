@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/errorMessage";
 // services/emailService.ts
 import { supabase } from "@/integrations/supabase/client";
 
@@ -466,7 +467,7 @@ export interface DispatchEmailResult {
   previewUrl?: string;
   message?: string;
   error?: string;
-  data?: any;
+  data?: unknown;
 }
 
 /**
@@ -513,8 +514,8 @@ export async function dispatchEmail(payload: {
     if (error) {
       console.warn("[EmailService] Supabase edge function returned error:", error.message || error);
     }
-  } catch (edgeErr: any) {
-    console.warn("[EmailService] Supabase edge function invoke error, falling back to local API:", edgeErr?.message || edgeErr);
+  } catch (edgeErr: unknown) {
+    console.warn("[EmailService] Supabase edge function invoke error, falling back to local API:", edgeErr);
   }
 
   // 2. Fallback: Local Vite dev server API endpoint (/api/send-email) with safe parsing
@@ -533,7 +534,7 @@ export async function dispatchEmail(payload: {
     });
 
     const rawText = await res.text();
-    let data: any = {};
+    let data: { success?: boolean; ok?: boolean; error?: string; provider?: string } = {};
     if (rawText && rawText.trim()) {
       try {
         data = JSON.parse(rawText);
@@ -550,9 +551,9 @@ export async function dispatchEmail(payload: {
     const errMsg = data.error || (res.status !== 200 ? `HTTP ${res.status}: Mail service returned error` : "Failed to deliver email via Resend");
     console.warn("[EmailService] API Error:", errMsg);
     return { success: false, error: errMsg };
-  } catch (apiErr: any) {
+  } catch (apiErr: unknown) {
     console.error("[EmailService] /api/send-email error:", apiErr);
-    return { success: false, error: apiErr?.message || "Failed to connect to email API" };
+    return { success: false, error: errorMessage(apiErr, "Failed to connect to email API") };
   }
 }
 
@@ -1113,9 +1114,9 @@ export async function notifyTaskCompleted(params: {
     });
 
     return result;
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("[notifyTaskCompleted] Error sending task completion email:", err);
-    return { success: false, error: err?.message || String(err) };
+    return { success: false, error: errorMessage(err, String(err)) };
   }
 }
 

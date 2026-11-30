@@ -1,14 +1,11 @@
+import { errorMessage } from "@/lib/errorMessage";
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
-  CalendarRange,
-  ExternalLink,
-  FolderOpen,
-  History,
-  Loader2,
+  CalendarRange, FolderOpen, Loader2,
   MessageSquare,
   Save,
-  Send,
+  Send
 } from "lucide-react";
 import { format } from "date-fns";
 import { toast } from "sonner";
@@ -294,8 +291,8 @@ export function ProjectDetailOverview({
       onRefresh();
       onRefreshNotes();
       toast.success("Project overview saved");
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to save project overview");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Failed to save project overview"));
     } finally {
       setSaving(false);
     }
@@ -383,8 +380,8 @@ export function ProjectDetailOverview({
       onRefreshNotes();
       toast.success(source === "modal" ? "Comment added" : "Activity saved");
       return true;
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to save activity");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Failed to save activity"));
       return false;
     } finally {
       setPostingActivity(false);

@@ -66,7 +66,7 @@ const SalesPunch: React.FC = () => {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        const fixed = parsed.map((entry: any) => ({
+        const fixed = parsed.map((entry: SalesEntry) => ({
           ...entry,
           paymentSlips: entry.paymentSlips || [],
           notes: entry.notes || '',
@@ -458,7 +458,7 @@ const SalesPunch: React.FC = () => {
                   </label>
                   <select
                     value={form.paymentMode}
-                    onChange={(e) => setForm({ ...form, paymentMode: e.target.value as any })}
+                    onChange={(e) => setForm({ ...form, paymentMode: e.target.value as SalesFormData["paymentMode"] })}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none bg-white"
                   >
                     <option value="Cash">💵 Cash</option>

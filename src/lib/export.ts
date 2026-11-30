@@ -1,7 +1,7 @@
-export function exportToCSV(filename: string, rows: Record<string, any>[]) {
+export function exportToCSV(filename: string, rows: Record<string, unknown>[]) {
   if (!rows.length) return;
   const headers = Object.keys(rows[0]);
-  const escape = (v: any) => {
+  const escape = (v: unknown) => {
     const s = v == null ? "" : String(v);
     return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
@@ -15,7 +15,7 @@ export function exportToCSV(filename: string, rows: Record<string, any>[]) {
   URL.revokeObjectURL(url);
 }
 
-export function exportToPDF(title: string, rows: Record<string, any>[]) {
+export function exportToPDF(title: string, rows: Record<string, unknown>[]) {
   if (!rows.length) return;
   const headers = Object.keys(rows[0]);
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>

@@ -11,7 +11,7 @@ Deno.serve(async (req) => {
   }
 
   try {
-    let payload: any = {};
+    let payload: { to?: string | string[]; subject?: string; html?: string; text?: string; fromEmail?: string; fromName?: string } = {};
     try {
       const text = await req.text();
       payload = text ? JSON.parse(text) : {};
@@ -49,7 +49,7 @@ Deno.serve(async (req) => {
       });
 
       const resendRaw = await resendRes.text();
-      let resendData: any = {};
+      let resendData: { message?: string; id?: string } = {};
       try {
         resendData = resendRaw ? JSON.parse(resendRaw) : {};
       } catch {
@@ -104,10 +104,10 @@ Deno.serve(async (req) => {
       }),
       { headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("send-email error:", error);
     return new Response(
-      JSON.stringify({ error: error.message || "Internal server error" }),
+      JSON.stringify({ error: error instanceof Error ? error.message : "Internal server error" }),
       { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   }

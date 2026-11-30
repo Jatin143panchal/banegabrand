@@ -13,7 +13,7 @@ serve(async (req) => {
   }
 
   try {
-    let body: any = {};
+    let body: { to?: string | string[]; subject?: string; html?: string; text?: string; fromEmail?: string; fromName?: string } = {};
     try {
       const text = await req.text();
       body = text ? JSON.parse(text) : {};
@@ -53,7 +53,7 @@ serve(async (req) => {
       });
 
       const resRaw = await res.text();
-      let data: any = {};
+      let data: { message?: string; id?: string } = {};
       try {
         data = resRaw ? JSON.parse(resRaw) : {};
       } catch {

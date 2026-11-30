@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/errorMessage";
 import { useEffect, useState } from "react";
 import { CalendarRange, ExternalLink, FolderOpen, Link2, Loader2, Save } from "lucide-react";
 import { toast } from "sonner";
@@ -90,8 +91,8 @@ export function ProjectDocumentsLinks({
 
       onSaved();
       toast.success("Links saved");
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to save links");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Failed to save links"));
     } finally {
       setSaving(false);
     }

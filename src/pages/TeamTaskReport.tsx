@@ -17,7 +17,7 @@ export default function TeamTaskReport() {
     queryFn: async () => {
       const { data, error } = await supabase.from("activities").select("id,title,description,assigned_to,task_status,completed,due_date,employee_remarks").order("created_at", { ascending: false });
       if (error) throw error;
-      return data as any[];
+      return data;
     },
   });
 

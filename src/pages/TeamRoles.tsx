@@ -81,7 +81,7 @@ export default function TeamRoles() {
       await setPrimaryRoleWithFallback(user_id, role);
     },
     onSuccess: () => { refreshRoles(); toast.success("Role assigned"); },
-    onError: (e: any) => toast.error(e.message),
+    onError: e => toast.error(e.message),
   });
 
   const remove = useMutation({
@@ -100,7 +100,7 @@ export default function TeamRoles() {
       if (error) throw error;
     },
     onSuccess: () => { refreshRoles(); toast.success("Role removed"); },
-    onError: (e: any) => toast.error(e.message),
+    onError: e => toast.error(e.message),
   });
 
   if (!isAdmin) {

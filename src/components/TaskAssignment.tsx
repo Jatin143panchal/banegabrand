@@ -1,24 +1,23 @@
+import { errorMessage } from "@/lib/errorMessage";
 // components/TaskAssignment.tsx
 import { useState, useEffect } from "react";
-import { 
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter 
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { 
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue 
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { sendTaskAssignmentEmail } from "@/services/emailService";
-import { 
-  Mail, Send, User, Calendar, Clock, AlertCircle, CheckCircle, 
-  Loader2, Users, MessageSquare, Paperclip, Link as LinkIcon,
-  Bell, Star
+import {
+  Mail, Send, User, Calendar, CheckCircle,
+  Loader2, Users, Link as LinkIcon
 } from "lucide-react";
 import { format } from "date-fns";
 
@@ -90,7 +89,7 @@ export function TaskAssignment({
 
       if (error) throw error;
       setEmployees(data || []);
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error("Error fetching employees:", error);
     }
   };
@@ -175,8 +174,8 @@ export function TaskAssignment({
 
       onTaskUpdated();
       onOpenChange(false);
-    } catch (error: any) {
-      toast.error(error.message || "Failed to assign task");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to assign task"));
     } finally {
       setSending(false);
     }

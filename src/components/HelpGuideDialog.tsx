@@ -43,7 +43,7 @@ export function HelpGuideDialog() {
           <section className="space-y-1">
             <h3 className="font-semibold text-foreground">Tasks &amp; Notifications</h3>
             <p className="text-muted-foreground">
-              Tasks assigned under <strong>Assign tasks</strong> appear in <strong>My tasks</strong> and trigger a live
+              Tasks assigned under <strong>Assign tasks</strong> trigger a live
               notification pop-up. Click any notification in the bell menu to view its full details.
             </p>
           </section>
@@ -57,7 +57,7 @@ export function HelpGuideDialog() {
           <section className="space-y-1 rounded-lg border bg-muted/40 p-3">
             <h3 className="font-semibold text-foreground">Quick Tips</h3>
             <ul className="list-disc pl-4 space-y-1 text-xs text-muted-foreground">
-              <li>Click any top metric card on Leads or My Tasks to filter immediately.</li>
+              <li>Click any top metric card on Leads to filter immediately.</li>
               <li>Press <strong>Esc</strong> to close any dialog or pop-up without saving changes.</li>
               <li>Press <strong>Enter</strong> inside task remarks to send an update quickly.</li>
             </ul>

@@ -1,3 +1,4 @@
+import type { TablesInsert, TablesUpdate } from "@/integrations/supabase/types";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
@@ -18,12 +19,14 @@ export function useCrmQuery<T>(table: Tables) {
   });
 }
 
-export function useCrmInsert<T extends Record<string, unknown>>(table: Tables) {
+type NewCrmRow = { [K in Tables]: Omit<TablesInsert<K>, "user_id"> }[Tables];
+
+export function useCrmInsert(table: Tables) {
   const queryClient = useQueryClient();
   const { user } = useAuth();
   return useMutation({
-    mutationFn: async (item: Omit<T, "id" | "user_id" | "created_at" | "updated_at">) => {
-      const { data, error } = await supabase.from(table).insert({ ...item, user_id: user!.id } as any).select().single();
+    mutationFn: async (item: NewCrmRow) => {
+      const { data, error } = await supabase.from(table).insert<TablesInsert<Tables>>({ ...item, user_id: user!.id }).select().single();
       if (error) throw error;
       return data;
     },
@@ -39,7 +42,7 @@ export function useCrmUpdate<T extends Record<string, unknown>>(table: Tables) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async ({ id, ...updates }: { id: string } & Partial<T>) => {
-      const { data, error } = await supabase.from(table).update(updates as any).eq("id", id).select().single();
+      const { data, error } = await supabase.from(table).update(updates as TablesUpdate<Tables>).eq("id", id).select().single();
       if (error) throw error;
       return data;
     },

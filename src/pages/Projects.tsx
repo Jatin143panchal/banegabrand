@@ -1,11 +1,11 @@
+import type { TablesInsert, TablesUpdate } from "@/integrations/supabase/types";
+import { errorMessage } from "@/lib/errorMessage";
 import { getPriorityColor, type Project, type ProjectTask, type ProjectNote, type MyTaskRow, type TaskSubtask, type TaskRemark, type ITTeamMember } from "@/lib/projectTasks";
 import { useProjectRows, type ProjectDetailTable } from "@/hooks/useProjectRows";
 import { useIsAdmin } from "@/hooks/useAdmin";
 import { useConfirm } from "@/components/ConfirmDialog";
-import { lazy, useState, useEffect, useRef, useMemo, useCallback, memo } from "react";
+import { lazy, useState, useEffect, useRef, useMemo, memo } from "react";
 import { ProjectOverviewSheet } from "@/components/ProjectOverviewSheet";
-import { ProjectDetailOverview } from "@/components/ProjectDetailOverview";
-import { ProjectDocumentsLinks } from "@/components/ProjectDocumentsLinks";
 import {
   EMPTY_PROJECT_OVERVIEW_META,
   PROJECT_OVERVIEW_NOTE_TITLE,
@@ -27,55 +27,44 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Checkbox } from "@/components/ui/checkbox";
 import { Progress } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { Separator } from "@/components/ui/separator";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { CalendarClock } from "lucide-react";
 import { crmToday } from "@/lib/followups";
 import {
-  getDueProjectSchedules,
   getScheduleAlertStatus,
   ProjectWorkSchedule,
 } from "@/lib/projectSchedule";
 import { useProjectSchedules } from "@/hooks/useProjectSchedules";
 import { ProjectWorkScheduleDialog } from "@/components/ProjectWorkScheduleDialog";
-import { ProjectWorkSchedulePanel } from "@/components/ProjectWorkSchedulePanel";
 import { toast } from "sonner";
 
-import { format, isBefore, isToday, isThisWeek, startOfDay, differenceInDays, eachDayOfInterval, subDays, addDays, subMonths, addMonths, isSameDay, isSameMonth, startOfMonth, endOfMonth, getDay } from "date-fns";
+import { format, isBefore, startOfDay, addDays } from "date-fns";
 import {
-  Plus, Search, Loader2, Trash2, Edit, Eye, Download, X,
-  Users, Phone, Mail, Calendar, TrendingUp, Flag, XCircle,
-  FileSignature, Flame, Snowflake, Sun, FolderKanban, 
-  CheckCircle, AlertTriangle, DollarSign, Clock, Rocket,
-  Package, MessageSquare, Share2, MoreVertical, UserCheck,
-  FileText, CreditCard, ClipboardList, Building2, Send,
-  ChevronRight, ArrowLeft, Bell, File, Image, Video,
-  Shield, Award, Coffee, Globe, Zap, Target, BarChart3,
-  RefreshCw, Save, Copy, Upload, StickyNote, MapPin, PhoneCall,
-  CircleDot, EyeOff, Filter, Users2, Briefcase, PieChart,
-  Layers, Link2, ExternalLink, Archive, BookOpen, CheckSquare,
-  ListChecks, CalendarDays, Timer, Hourglass, AlarmClock,
-  UserPlus, UserMinus, Settings, SlidersHorizontal, FileSpreadsheet,
+  Plus, Search, Loader2, Trash2, Edit, Eye, Download, X, Phone, Mail, Calendar, XCircle, FolderKanban,
+  CheckCircle, AlertTriangle, Rocket,
+  Package, MessageSquare, MoreVertical, UserCheck,
+  FileText, ClipboardList, Send,
+  ChevronRight, ArrowLeft, Bell, File, Shield, Globe, Zap, RefreshCw, Save, Upload, StickyNote, MapPin, PhoneCall,
+  CircleDot, Users2, Layers, Link2, ExternalLink, ListChecks, CalendarDays, FileSpreadsheet,
   Import, Table as TableIcon, FileDown, FileUp, Sparkles, Palette,
-  LayoutGrid, List, ImagePlus, FolderPlus, Images, FilePlus,
-  ChevronDown, Tag, History, UserCog, Clock as ClockIcon,
-  Calendar as CalendarIcon, Check, AlertCircle, Info,
-  Star, StarOff, ThumbsUp, ThumbsDown, MessageCircle,
-  BriefcaseBusiness, Grid, ListTodo, CalendarRange, Users as UsersIcon,
-  UserCog2, Target as TargetIcon, Timer as TimerIcon,
-  ShoppingCart, Scale, Factory
+  LayoutGrid, ImagePlus, Images, FilePlus,
+  ChevronDown, Tag, History, Users as UsersIcon, ShoppingCart, Scale, Factory
 } from "lucide-react";
 
 // ============================================================
 const TaskDetailDialog = lazy(() => import("@/components/TaskDetailDialog"));
+const ProjectWorkSchedulePanel = lazy(() => import("@/components/ProjectWorkSchedulePanel").then(module => ({ default: module.ProjectWorkSchedulePanel })));
+const ProjectDetailOverview = lazy(() => import("@/components/ProjectDetailOverview").then(module => ({ default: module.ProjectDetailOverview })));
+const ProjectDocumentsLinks = lazy(() => import("@/components/ProjectDocumentsLinks").then(module => ({ default: module.ProjectDocumentsLinks })));
 const TaskCalendarView = lazy(() => import("@/components/TaskCalendarView"));
 // CONSTANTS (Same as before)
 // ============================================================
 // Project Stages only (projects.current_stage) — order: Social Media → Development → Ecommerce
+const EMPTY_PROJECT_NOTES: ProjectNote[] = [];
+const PROJECT_PRIORITY_RANK: Record<string, number> = { high: 0, medium: 1, low: 2 };
 const PROJECT_STAGES = [
   // Social Media / Brand / Operation
   { value: "docs", label: "Docs", icon: "", color: "#64748b" },
@@ -265,12 +254,6 @@ const SUBTASK_TAGS = [
   "Blocked", "Urgent", "Research", "Client Input", "Other"
 ];
 
-const SUBTASK_STATUSES = [
-  { value: "not_started", label: "Not Started" },
-  { value: "in_progress", label: "In Progress" },
-  { value: "completed", label: "Completed" },
-];
-
 // ============================================================
 // INTERFACES
 // ============================================================
@@ -285,7 +268,6 @@ interface ProjectStage {
   completion_date: string | null;
   remarks?: string | null;
 }
-
 
 interface Department {
   id: string;
@@ -309,18 +291,6 @@ interface DepartmentLookup {
   name: string;
 }
 
-interface Agreement {
-  id: string;
-  project_id: string;
-  agreement_type: string;
-  title: string;
-  status: string;
-  file_url: string | null;
-  signed_file_url: string | null;
-  sent_date: string | null;
-  signed_date: string | null;
-}
-
 export interface Payment {
   id: string;
   project_id: string;
@@ -332,18 +302,6 @@ export interface Payment {
   payment_mode: string | null;
   invoice_number: string | null;
   status: string;
-}
-
-interface Manufacturing {
-  id: string;
-  project_id: string;
-  stage: string;
-  status: string;
-  start_date: string | null;
-  completion_date: string | null;
-  remarks: string | null;
-  responsible_person: string | null;
-  file_url: string | null;
 }
 
 interface Document {
@@ -358,23 +316,6 @@ interface Document {
   uploaded_by: string | null;
   created_at: string;
 }
-
-interface Communication {
-  id: string;
-  project_id: string;
-  communication_type: string;
-  subject: string | null;
-  message: string | null;
-  attachment_url: string | null;
-  communication_date: string;
-  user_id: string | null;
-  next_followup_date: string | null;
-}
-
-
-
-
-
 
 interface InternalMessage {
   id: string;
@@ -459,7 +400,6 @@ function formatCurrency(amount: number) {
   }).format(amount);
 }
 
-
 function getProjectPriorityMeta(priority: string) {
   return PROJECT_PRIORITIES.find(p => p.value === priority) || PROJECT_PRIORITIES[1];
 }
@@ -471,18 +411,6 @@ function getDepartmentTypeMeta(value: string | null) {
 function getDepartmentStatusMeta(status: string) {
   return DEPARTMENT_STATUSES.find(d => d.value === status) || DEPARTMENT_STATUSES[0];
 }
-
-function getDueBucket(dueDate: string | null) {
-  if (!dueDate) return "no_date";
-  const d = startOfDay(new Date(dueDate));
-  const today = startOfDay(new Date());
-  if (isBefore(d, today)) return "overdue";
-  if (isToday(d)) return "today";
-  if (isThisWeek(d)) return "this_week";
-  return "later";
-}
-
-
 
 export interface ProjectManagerInfo {
   name: string;
@@ -519,9 +447,6 @@ export function parseProjectManagerInfo(raw: string | null | undefined): Project
   };
 }
 
-const STAGE_COMPLETE_FROM_EMAIL = "team@banegabrand.com";
-const STAGE_COMPLETE_FROM_NAME = "Banega Brand";
-
 async function sendStageCompletedEmail(project: Project, stageLabel: string, comment?: string) {
   const to = (project.client_email || "").trim();
   if (!to) {
@@ -545,9 +470,9 @@ async function sendStageCompletedEmail(project: Project, stageLabel: string, com
     } else {
       toast.error(`Email delivery failed: ${res.error || "Check Resend API Key"}`);
     }
-  } catch (err: any) {
-    console.warn("[StageComplete] Error:", err?.message || err);
-    toast.error(`Stage email failed: ${err.message}`);
+  } catch (err: unknown) {
+    console.warn("[StageComplete] Error:", err);
+    toast.error(`Stage email failed: ${errorMessage(err)}`);
   }
 }
 
@@ -608,8 +533,10 @@ function parseClientTracker(content: string): { fields: Record<string, string>; 
 // ============================================================
 
 // ── Stat Card ──────────────────────────────────────────────────
-function StatCard({ icon: Icon, label, value, color, subtitle, onClick, active }: any) {
-  const colors: any = {
+function StatCard({ icon: Icon, label, value, color, subtitle, onClick, active }: {
+  icon: typeof CalendarClock; label: string; value: string | number; color: string; subtitle?: string; onClick?: () => void; active?: boolean;
+}) {
+  const colors: Record<string, string> = {
     blue: "bg-blue-100 text-blue-600",
     green: "bg-green-100 text-green-600",
     red: "bg-red-100 text-red-600",
@@ -1357,7 +1284,6 @@ const EMPTY_CLIENT_TRACKER: Record<string, string> = CLIENT_TRACKER_FIELDS.reduc
   {} as Record<string, string>
 );
 
-
 // ── Social Media Content Calendar (dynamic posts + dates) ──
 interface ContentDay {
   /** Stable unique id so date changes / inserts don't break UI keys */
@@ -1436,17 +1362,6 @@ function createEmptyContentCalendar(_startDate?: string): ContentDay[] {
   return [];
 }
 
-function createContentDays(count: number, startDate?: string): ContentDay[] {
-  const n = Math.max(0, Math.min(90, Math.floor(count || 0)));
-  const days: ContentDay[] = [];
-  const base = startDate ? startOfDay(new Date(startDate)) : null;
-  for (let i = 1; i <= n; i++) {
-    const scheduled = base ? format(addDays(base, i - 1), "yyyy-MM-dd") : "";
-    days.push(EMPTY_CONTENT_DAY(i, scheduled));
-  }
-  return days;
-}
-
 function serializeContentCalendar(days: ContentDay[], startDate: string | null) {
   return JSON.stringify({
     __type: "content_calendar",
@@ -1460,7 +1375,7 @@ function parseContentCalendar(content: string): { days: ContentDay[]; startDate:
     const parsed = JSON.parse(content);
     if (parsed && parsed.__type === "content_calendar") {
       const days = Array.isArray(parsed.days)
-        ? parsed.days.map((d: any, idx: number) => {
+        ? parsed.days.map((d: Partial<ContentDay>, idx: number) => {
             const platforms = normalizeContentPlatforms(d);
             return {
             id: d.id || `post_legacy_${idx}_${d.day ?? idx + 1}`,
@@ -1485,22 +1400,6 @@ function parseContentCalendar(content: string): { days: ContentDay[]; startDate:
   }
 }
 
-
-const LINK_CATEGORIES = [
-  "Google Drive",
-  "Instagram",
-  "Facebook",
-  "YouTube",
-  "WhatsApp",
-  "Amazon",
-  "Flipkart",
-  "Website / Admin",
-  "Email",
-  "Domain / Hosting",
-  "Payment Gateway",
-  "Other",
-];
-
 interface ProjectLinkItem {
   id: string;
   category: string;
@@ -1511,15 +1410,11 @@ interface ProjectLinkItem {
   note: string;
 }
 
-function serializeProjectLinks(items: ProjectLinkItem[]) {
-  return JSON.stringify({ __type: "drive_links", items });
-}
-
 function parseProjectLinks(content: string): ProjectLinkItem[] {
   try {
     const parsed = JSON.parse(content);
     if (parsed && parsed.__type === "drive_links" && Array.isArray(parsed.items)) {
-      return parsed.items.map((it: any, i: number) => ({
+      return parsed.items.map((it: Partial<ProjectLinkItem>, i: number) => ({
         id: it.id || `link_${i}_${Date.now()}`,
         category: it.category || "Other",
         title: it.title || "",
@@ -1529,7 +1424,9 @@ function parseProjectLinks(content: string): ProjectLinkItem[] {
         note: it.note || "",
       }));
     }
-  } catch {}
+  } catch {
+    return [];
+  }
   return [];
 }
 
@@ -1547,7 +1444,6 @@ function isUrlLike(raw: string) {
   const v = (raw || "").trim();
   return /^(https?:\/\/|www\.|drive\.google|docs\.google)/i.test(v) || /\.[a-z]{2,}/i.test(v);
 }
-
 
 // Also need to add TaskCard component that's used in the detail view
 // ── Task Card ──────────────────────────────────────────────────
@@ -1776,86 +1672,9 @@ function TaskCard({
 }
 
 // ── Task Dashboard ────────────────────────────────────────────
-function TaskDashboard({ tasks, onStatusChange, onDelete }: {
-  tasks: ProjectTask[];
-  onStatusChange: (id: string, status: string) => void;
-  onDelete: (id: string) => void;
-}) {
-  const columns: { key: string; label: string; color: string }[] = [
-    { key: "not_started", label: "Not Started", color: "#94a3b8" },
-    { key: "in_progress", label: "Processing", color: "#3b82f6" },
-    { key: "review", label: "Review", color: "#f59e0b" },
-    { key: "completed", label: "Done", color: "#10b981" },
-    { key: "blocked", label: "Blocked", color: "#ef4444" },
-  ];
-
-  return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-      {columns.map(col => {
-        const colTasks = tasks.filter(t => t.status === col.key);
-        return (
-          <div key={col.key} className="bg-muted/30 rounded-lg p-3 min-h-[200px]">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-semibold flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full" style={{ background: col.color }} />
-                {col.label}
-              </span>
-              <Badge variant="outline" className="text-[10px] px-1.5">{colTasks.length}</Badge>
-            </div>
-            <div className="space-y-2">
-              {colTasks.map(task => (
-                <TaskKanbanCard key={task.id} task={task} onStatusChange={onStatusChange} onDelete={onDelete} />
-              ))}
-              {colTasks.length === 0 && (
-                <p className="text-[11px] text-muted-foreground text-center py-6">No tasks</p>
-              )}
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
 
 // ── Task Kanban Card ──────────────────────────────────────────
-function TaskKanbanCard({ task, onStatusChange, onDelete }: {
-  task: ProjectTask;
-  onStatusChange: (id: string, status: string) => void;
-  onDelete: (id: string) => void;
-}) {
-  const bucket = getDueBucket(task.due_date);
-  return (
-    <div className="border rounded-lg p-3 bg-background hover:shadow-sm transition-shadow">
-      <div className="flex items-start justify-between gap-2">
-        <p className="text-sm font-medium leading-snug">{task.task_name}</p>
-        <Button variant="ghost" size="icon" className="h-5 w-5 shrink-0 text-destructive" onClick={() => onDelete(task.id)}>
-          <Trash2 className="h-3 w-3" />
-        </Button>
-      </div>
-      <div className="flex items-center gap-1.5 mt-2 flex-wrap">
-        <PriorityBadge priority={task.priority} />
-        {task.due_date && (
-          <span className={`text-[10px] px-1.5 py-0.5 rounded-full border ${bucket === "overdue" && task.status !== "completed" ? "bg-red-50 text-red-600 border-red-200" : "bg-muted text-muted-foreground"}`}>
-            Due {format(new Date(task.due_date), "dd MMM")}
-          </span>
-        )}
-      </div>
-      {(task.assigned_to_name || task.assigned_to_email) && (
-        <p className="text-[11px] text-indigo-600 mt-1.5">👤 {task.assigned_to_name || task.assigned_to_email}</p>
-      )}
-      <Select value={task.status} onValueChange={(v) => onStatusChange(task.id, v)}>
-        <SelectTrigger className="h-6 text-[11px] mt-2 w-full"><SelectValue /></SelectTrigger>
-        <SelectContent>
-          <SelectItem value="not_started">Not Started</SelectItem>
-          <SelectItem value="in_progress">Processing</SelectItem>
-          <SelectItem value="review">Review</SelectItem>
-          <SelectItem value="completed">Done</SelectItem>
-          <SelectItem value="blocked">Blocked</SelectItem>
-        </SelectContent>
-      </Select>
-    </div>
-  );
-}
+
 // ── Note Card ──────────────────────────────────────────────────
 function NoteCard({ note, onEdit, onDelete }: {
   note: ProjectNote;
@@ -2097,8 +1916,8 @@ function TaskAssignmentPage({
       queryClient.invalidateQueries({ queryKey: ["my_tasks"] });
       queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
       queryClient.invalidateQueries({ queryKey: ["project_last_assignees"] });
-    } catch (error: any) {
-      toast.error(error.message || "Failed to assign task");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to assign task"));
     }
   };
 
@@ -2135,8 +1954,8 @@ function TaskAssignmentPage({
       setBulkAssignMember("");
       queryClient.invalidateQueries({ queryKey: ["all_tasks"] });
       queryClient.invalidateQueries({ queryKey: ["my_tasks"] });
-    } catch (error: any) {
-      toast.error(error.message || "Failed to assign tasks");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to assign tasks"));
     }
   };
 
@@ -2519,9 +2338,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
   const editProjectImageInputRef = useRef<HTMLInputElement>(null);
 
   // ── Top-level page switcher (controlled via Sidebar ?view=...) ──
-  const parseMainView = (raw: string | null): "projects" | "my_tasks" | "chat" | "task_calendar" | "task_assignment" | "schedule" => {
+  const parseMainView = (raw: string | null): "projects" | "chat" | "task_calendar" | "task_assignment" | "schedule" => {
     if (
-      raw === "my_tasks" ||
       raw === "chat" ||
       raw === "task_calendar" ||
       raw === "task_assignment" ||
@@ -2532,13 +2350,13 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
     return "projects";
   };
 
-  const [mainView, setMainView] = useState<"projects" | "my_tasks" | "chat" | "task_calendar" | "task_assignment" | "schedule">(() => {
+  const [mainView, setMainView] = useState<"projects" | "chat" | "task_calendar" | "task_assignment" | "schedule">(() => {
     if (typeof window !== "undefined") {
       return parseMainView(new URLSearchParams(window.location.search).get("view"));
     }
     return "projects";
   });
-  const { data: { schedules: workSchedules, projectStatusById: workScheduleStatusById, projects: scheduleProjects } } = useProjectSchedules();
+  const { data: { schedules: workSchedules, projects: scheduleProjects } } = useProjectSchedules();
   const [scheduleDialogOpen, setScheduleDialogOpen] = useState(false);
   const [scheduleDialogProject, setScheduleDialogProject] = useState<{ id?: string; name?: string; brand_name?: string | null } | null>(null);
   const [scheduleDialogInitial, setScheduleDialogInitial] = useState<ProjectWorkSchedule | null>(null);
@@ -2559,11 +2377,6 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
     }
     return map;
   }, [workSchedules]);
-
-  const dueWorkSchedulesCount = useMemo(
-    () => getDueProjectSchedules(workSchedules, crmToday(), workScheduleStatusById).length,
-    [workSchedules, workScheduleStatusById]
-  );
 
   // Project ID from route params (:projectId) or query string (?id=... / ?projectId=...)
   const activeTabFromUrl = routeTabName || searchParams.get("tab") || (searchParams.get("task") ? "tasks" : null);
@@ -2591,14 +2404,13 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
   const setSelectedProject = (update: Project | ((current: Project | null) => Project | null)) =>
     queryClient.setQueryData<Project | null>(selectedKey, update);
   const [taskAssigneeFilter, setTaskAssigneeFilter] = useState("all");
-  const [taskViewMode, setTaskViewMode] = useState<"list" | "dashboard">("list");
   const [listDisplayMode, setListDisplayMode] = useState<"sheet" | "cards">("sheet");
   
   // Import/Export states
   const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importFile, setImportFile] = useState<File | null>(null);
-  const [importPreview, setImportPreview] = useState<any[]>([]);
+  const [importPreview, setImportPreview] = useState<Record<string, string | number>[]>([]);
   
   // Dialog states
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -2619,7 +2431,6 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
   const [projectLinks, setProjectLinks] = useState<ProjectLinkItem[]>([]);
   const [projectLinksNoteId, setProjectLinksNoteId] = useState<string | null>(null);
   const [linkSaving, setLinkSaving] = useState(false);
-  const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
   const [newLink, setNewLink] = useState<Omit<ProjectLinkItem, "id">>({
     category: "Google Drive",
     title: "",
@@ -2645,14 +2456,13 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
   const manufacturing = manufacturingQuery.data ?? [];
   const documents = documentsQuery.data ?? [];
   const communications = communicationsQuery.data ?? [];
-  const notes = notesQuery.data ?? [];
+  const { data: notes = EMPTY_PROJECT_NOTES } = notesQuery;
   const detailQueries = [tasksQuery, departmentsQuery, stagesQuery, paymentsQuery, manufacturingQuery, documentsQuery, communicationsQuery, notesQuery];
   const failedDetails = detailQueries.filter(query => query.isEnabled && query.isError);
   const [selectedDepartment, setSelectedDepartment] = useState<Department | null>(null);
   const [departmentDialogOpen, setDepartmentDialogOpen] = useState(false);
   const [editingDepartment, setEditingDepartment] = useState<Department | null>(null);
   const [docNoteContent, setDocNoteContent] = useState("");
-
 
   // ── Social Content Calendar ──
   const [contentCalendarDays, setContentCalendarDays] = useState<ContentDay[]>([]);
@@ -2720,27 +2530,6 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
     },
   });
 
-  // ── MY TASKS ──
-  const [myTaskPriorityFilter, setMyTaskPriorityFilter] = useState("all");
-  const [myTaskStatusFilter, setMyTaskStatusFilter] = useState("all");
-  const [myTaskDueFilter, setMyTaskDueFilter] = useState("all");
-  const [myTaskClientFilter, setMyTaskClientFilter] = useState("all");
-
-  // ── My Tasks: inline expand + subtasks + project note ──
-  const [expandedMyTaskId, setExpandedMyTaskId] = useState<string | null>(null);
-  const [myTaskSubtasks, setMyTaskSubtasks] = useState<Record<string, TaskSubtask[]>>({});
-  const [myTaskRemarksHistory, setMyTaskRemarksHistory] = useState<Record<string, TaskRemark[]>>({});
-  const [remarksHistoryLoadingFor, setRemarksHistoryLoadingFor] = useState<string | null>(null);
-  const [newRemarkDraft, setNewRemarkDraft] = useState<Record<string, string>>({});
-  const [remarkSavingFor, setRemarkSavingFor] = useState<string | null>(null);
-  const [subtaskLoadingFor, setSubtaskLoadingFor] = useState<string | null>(null);
-  const [newSubtaskDraft, setNewSubtaskDraft] = useState<Record<string, { title: string; tag: string }>>({});
-  const [projectNoteByProject, setProjectNoteByProject] = useState<Record<string, ProjectNote | null>>({});
-  const [projectNoteDraft, setProjectNoteDraft] = useState<Record<string, string>>({});
-  const [projectNoteEditing, setProjectNoteEditing] = useState<Record<string, boolean>>({});
-  const [projectNoteLoadingFor, setProjectNoteLoadingFor] = useState<string | null>(null);
-  const [projectNoteSaving, setProjectNoteSaving] = useState<string | null>(null);
-
   // ── Task Detail Dialog States ──
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskDetailDialogOpen, setTaskDetailDialogOpen] = useState(false);
@@ -2752,9 +2541,9 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
   const [dialogProjectNotes, setDialogProjectNotes] = useState<Record<string, ProjectNote | null>>({});
   const [dialogProjectNotesLoading, setDialogProjectNotesLoading] = useState<Record<string, boolean>>({});
 
-  const { data: myTasks = [], isLoading: myTasksLoading } = useQuery({
+  const { data: myTasks = [] } = useQuery({
     queryKey: ["my_tasks", user?.email],
-    enabled: !!user?.email && (mainView === "my_tasks" || (!isAdmin && mainView === "task_calendar")),
+    enabled: !!user?.email && !isAdmin && mainView === "task_calendar",
     staleTime: 2 * 60 * 1000,
     gcTime: 10 * 60 * 1000,
     refetchOnWindowFocus: false,
@@ -2839,198 +2628,6 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
     },
   });
 
-  const MY_TASK_PRIORITY_ORDER: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
-
-  const myTaskClients = Array.from(
-    new Map(
-      myTasks.filter(t => t.projects).map(t => [t.projects!.name, t.projects!.name])
-    ).values()
-  );
-
-  const filteredMyTasks = myTasks
-    .filter(t => myTaskPriorityFilter === "all" || t.priority === myTaskPriorityFilter)
-    .filter(t => myTaskStatusFilter === "all" || t.status === myTaskStatusFilter)
-    .filter(t => myTaskDueFilter === "all" || getDueBucket(t.due_date) === myTaskDueFilter)
-    .filter(t => myTaskClientFilter === "all" || t.projects?.name === myTaskClientFilter)
-    .sort((a, b) => {
-      const pa = MY_TASK_PRIORITY_ORDER[a.priority] ?? 2;
-      const pb = MY_TASK_PRIORITY_ORDER[b.priority] ?? 2;
-      if (pa !== pb) return pa - pb;
-      if (!a.due_date) return 1;
-      if (!b.due_date) return -1;
-      return new Date(a.due_date).getTime() - new Date(b.due_date).getTime();
-    });
-
-  const myTaskStats = {
-    total: myTasks.length,
-    active: myTasks.filter(t => t.status === "in_progress").length,
-    pending: myTasks.filter(t => t.status === "not_started" || t.status === "pending").length,
-    overdue: myTasks.filter(t => getDueBucket(t.due_date) === "overdue" && t.status !== "completed").length,
-    completed: myTasks.filter(t => t.status === "completed").length,
-    today: myTasks.filter(t => getDueBucket(t.due_date) === "today" && t.status !== "completed").length,
-  };
-
-  const applyMyTaskStatFilter = (key: "all" | "active" | "pending" | "overdue" | "completed" | "today") => {
-    setMyTaskPriorityFilter("all");
-    setMyTaskClientFilter("all");
-    if (key === "all") {
-      setMyTaskStatusFilter("all");
-      setMyTaskDueFilter("all");
-    } else if (key === "active") {
-      setMyTaskStatusFilter("in_progress");
-      setMyTaskDueFilter("all");
-    } else if (key === "pending") {
-      setMyTaskStatusFilter("not_started");
-      setMyTaskDueFilter("all");
-    } else if (key === "overdue") {
-      setMyTaskStatusFilter("all");
-      setMyTaskDueFilter("overdue");
-    } else if (key === "completed") {
-      setMyTaskStatusFilter("completed");
-      setMyTaskDueFilter("all");
-    } else if (key === "today") {
-      setMyTaskStatusFilter("all");
-      setMyTaskDueFilter("today");
-    }
-  };
-
-  const updateMyTaskStatus = async (taskId: string, status: string) => {
-    try {
-      const payload = {
-        status,
-        ...(status === "completed" ? { completion_date: new Date().toISOString() } : {}),
-      };
-      const { error } = await supabase.from("project_tasks").update(payload).eq("id", taskId);
-      if (error) throw error;
-      toast.success("Task updated");
-      if (status === "completed") {
-        import("@/services/emailService").then(({ notifyTaskCompleted }) => notifyTaskCompleted({
-          taskId,
-          explicitRemark: (newRemarkDraft[taskId] || "").trim() || undefined,
-          completedByName: displayPersonName(user?.user_metadata?.full_name || currentTeamMember?.name, user?.email),
-        })).then((res) => {
-          if (res?.success) {
-            toast.success("Completion email delivered from team@banegabrand.com");
-          }
-        }).catch(() => toast.error("Could not send completion email"));
-      }
-      queryClient.invalidateQueries({ queryKey: ["my_tasks", user?.email] });
-      queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
-    } catch (error: any) {
-      toast.error(error.message);
-    }
-  };
-
-  const fetchRemarksHistory = async (taskId: string) => {
-    setRemarksHistoryLoadingFor(taskId);
-    try {
-      const { data, error } = await supabase
-        .from("task_remarks")
-        .select("*")
-        .eq("task_id", taskId)
-        .order("created_at", { ascending: false });
-      if (error) throw error;
-      setMyTaskRemarksHistory((prev) => ({ ...prev, [taskId]: (data || []) as TaskRemark[] }));
-    } catch (error: any) {
-      toast.error(error.message || "Failed to load update history");
-    } finally {
-      setRemarksHistoryLoadingFor(null);
-    }
-  };
-
-  const addRemarkToHistory = async (taskId: string) => {
-    const text = (newRemarkDraft[taskId] || "").trim();
-    if (!text) return;
-    setRemarkSavingFor(taskId);
-    try {
-      const { error: insertError } = await supabase.from("task_remarks").insert({
-        task_id: taskId,
-        remark: text,
-        created_by_email: user?.email || null,
-        created_by_name: displayPersonName(user?.user_metadata?.full_name || currentTeamMember?.name, user?.email) || null,
-      });
-      if (insertError) throw insertError;
-
-      await supabase.from("project_tasks").update({ employee_remarks: text }).eq("id", taskId);
-
-      setNewRemarkDraft((prev) => ({ ...prev, [taskId]: "" }));
-      toast.success("Update added");
-      fetchRemarksHistory(taskId);
-      queryClient.invalidateQueries({ queryKey: ["my_tasks", user?.email] });
-      queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
-    } catch (error: any) {
-      toast.error(error.message || "Failed to add update");
-    } finally {
-      setRemarkSavingFor(null);
-    }
-  };
-
-  // ── Subtasks (per task, stored in task_subtasks table) ──
-  const fetchSubtasksForTask = async (taskId: string) => {
-    setSubtaskLoadingFor(taskId);
-    try {
-      const { data, error } = await supabase
-        .from("task_subtasks")
-        .select("*")
-        .eq("task_id", taskId)
-        .order("created_at", { ascending: true });
-      if (error) throw error;
-      setMyTaskSubtasks(prev => ({ ...prev, [taskId]: (data || []) as TaskSubtask[] }));
-    } catch (error: any) {
-      toast.error(error.message || "Failed to load subtasks");
-    } finally {
-      setSubtaskLoadingFor(null);
-    }
-  };
-
-  const addSubtask = async (taskId: string) => {
-    const draft = newSubtaskDraft[taskId];
-    if (!draft || !draft.title?.trim()) {
-      toast.error("Subtask title is required");
-      return;
-    }
-    try {
-      const { error } = await supabase.from("task_subtasks").insert({
-        task_id: taskId,
-        title: draft.title.trim(),
-        tag: draft.tag || null,
-        status: "not_started",
-        assigned_to_email: user?.email || null,
-        assigned_to_name: user?.user_metadata?.full_name || user?.email || null,
-      });
-      if (error) throw error;
-      setNewSubtaskDraft(prev => ({ ...prev, [taskId]: { title: "", tag: "" } }));
-      toast.success("Subtask added");
-      fetchSubtasksForTask(taskId);
-    } catch (error: any) {
-      toast.error(error.message || "Failed to add subtask");
-    }
-  };
-
-  const toggleSubtaskStatus = async (subtaskId: string, taskId: string, currentStatus: string) => {
-    const nextStatus = currentStatus === "completed" ? "not_started" : "completed";
-    try {
-      const { error } = await supabase
-        .from("task_subtasks")
-        .update({ status: nextStatus })
-        .eq("id", subtaskId);
-      if (error) throw error;
-      fetchSubtasksForTask(taskId);
-    } catch (error: any) {
-      toast.error(error.message || "Failed to update subtask");
-    }
-  };
-
-  const deleteSubtask = async (subtaskId: string, taskId: string) => {
-    try {
-      const { error } = await supabase.from("task_subtasks").delete().eq("id", subtaskId);
-      if (error) throw error;
-      fetchSubtasksForTask(taskId);
-    } catch (error: any) {
-      toast.error(error.message || "Failed to delete subtask");
-    }
-  };
-
   // ── Subtasks for project-detail Tasks / Departments views ──
   const [projectTaskSubtasks, setProjectTaskSubtasks] = useState<Record<string, TaskSubtask[]>>({});
   const [projectSubtaskLoadingFor, setProjectSubtaskLoadingFor] = useState<string | null>(null);
@@ -3045,8 +2642,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         .order("created_at", { ascending: true });
       if (error) throw error;
       setProjectTaskSubtasks((prev) => ({ ...prev, [taskId]: (data || []) as TaskSubtask[] }));
-    } catch (error: any) {
-      toast.error(error.message || "Failed to load subtasks");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to load subtasks"));
     } finally {
       setProjectSubtaskLoadingFor(null);
     }
@@ -3090,12 +2687,12 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         [taskId]: (prev[taskId] || []).map((s) => (s.id === tempId ? (data as TaskSubtask) : s)),
       }));
       toast.success("Subtask added");
-    } catch (error: any) {
+    } catch (error: unknown) {
       setProjectTaskSubtasks((prev) => ({
         ...prev,
         [taskId]: (prev[taskId] || []).filter((s) => s.id !== tempId),
       }));
-      toast.error(error.message || "Failed to add subtask");
+      toast.error(errorMessage(error, "Failed to add subtask"));
     }
   };
 
@@ -3110,14 +2707,14 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
     try {
       const { error } = await supabase.from("task_subtasks").update({ status: nextStatus }).eq("id", subtaskId);
       if (error) throw error;
-    } catch (error: any) {
+    } catch (error: unknown) {
       setProjectTaskSubtasks((prev) => ({
         ...prev,
         [taskId]: (prev[taskId] || []).map((s) =>
           s.id === subtaskId ? { ...s, status: currentStatus } : s
         ),
       }));
-      toast.error(error.message || "Failed to update subtask");
+      toast.error(errorMessage(error, "Failed to update subtask"));
     }
   };
 
@@ -3130,80 +2727,9 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
     try {
       const { error } = await supabase.from("task_subtasks").delete().eq("id", subtaskId);
       if (error) throw error;
-    } catch (error: any) {
+    } catch (error: unknown) {
       setProjectTaskSubtasks((prev) => ({ ...prev, [taskId]: prevList }));
-      toast.error(error.message || "Failed to delete subtask");
-    }
-  };
-
-  // ── Project-wide "what's happening" note ──
-  const fetchProjectTeamNote = async (projectId: string) => {
-    setProjectNoteLoadingFor(projectId);
-    try {
-      const { data, error } = await supabase
-        .from("project_notes")
-        .select("*")
-        .eq("project_id", projectId)
-        .eq("note_type", "team_update")
-        .order("updated_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (error) throw error;
-      setProjectNoteByProject(prev => ({ ...prev, [projectId]: (data as ProjectNote) || null }));
-      setProjectNoteDraft(prev => ({ ...prev, [projectId]: data?.content || "" }));
-    } catch (error: any) {
-      toast.error(error.message || "Failed to load project note");
-    } finally {
-      setProjectNoteLoadingFor(null);
-    }
-  };
-
-  const saveProjectTeamNote = async (projectId: string) => {
-    const content = projectNoteDraft[projectId] || "";
-    setProjectNoteSaving(projectId);
-    try {
-      const existing = projectNoteByProject[projectId];
-      if (existing) {
-        const { error } = await supabase
-          .from("project_notes")
-          .update({ content })
-          .eq("id", existing.id);
-        if (error) throw error;
-      } else {
-        const { error } = await supabase.from("project_notes").insert({
-          project_id: projectId,
-          note_type: "team_update",
-          title: "What's happening in this project",
-          content,
-          created_by: user?.email || null,
-          created_by_email: user?.email || null,
-        });
-        if (error) throw error;
-      }
-      toast.success("Project update saved");
-      setProjectNoteEditing(prev => ({ ...prev, [projectId]: false }));
-      fetchProjectTeamNote(projectId);
-    } catch (error: any) {
-      toast.error(error.message || "Failed to save project update");
-    } finally {
-      setProjectNoteSaving(null);
-    }
-  };
-
-  const toggleExpandMyTask = (taskId: string, projectId: string) => {
-    if (expandedMyTaskId === taskId) {
-      setExpandedMyTaskId(null);
-      return;
-    }
-    setExpandedMyTaskId(taskId);
-    if (!myTaskSubtasks[taskId]) {
-      fetchSubtasksForTask(taskId);
-    }
-    if (!myTaskRemarksHistory[taskId]) {
-      fetchRemarksHistory(taskId);
-    }
-    if (!(projectId in projectNoteByProject)) {
-      fetchProjectTeamNote(projectId);
+      toast.error(errorMessage(error, "Failed to delete subtask"));
     }
   };
 
@@ -3218,8 +2744,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         .order("created_at", { ascending: true });
       if (error) throw error;
       setDialogSubtasks(prev => ({ ...prev, [taskId]: data || [] }));
-    } catch (error: any) {
-      toast.error(error.message || "Failed to load subtasks");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to load subtasks"));
     } finally {
       setDialogSubtasksLoading(prev => ({ ...prev, [taskId]: false }));
     }
@@ -3235,8 +2761,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         .order("created_at", { ascending: false });
       if (error) throw error;
       setDialogRemarks(prev => ({ ...prev, [taskId]: data || [] }));
-    } catch (error: any) {
-      toast.error(error.message || "Failed to load remarks");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to load remarks"));
     } finally {
       setDialogRemarksLoading(prev => ({ ...prev, [taskId]: false }));
     }
@@ -3255,8 +2781,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         .maybeSingle();
       if (error) throw error;
       setDialogProjectNotes(prev => ({ ...prev, [projectId]: data || null }));
-    } catch (error: any) {
-      toast.error(error.message || "Failed to load project note");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to load project note"));
     } finally {
       setDialogProjectNotesLoading(prev => ({ ...prev, [projectId]: false }));
     }
@@ -3286,8 +2812,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       if (error) throw error;
       toast.success("Subtask added");
       fetchDialogSubtasks(taskId);
-    } catch (error: any) {
-      toast.error(error.message || "Failed to add subtask");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to add subtask"));
     }
   };
 
@@ -3313,8 +2839,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         if (err2) throw err2;
       }
       fetchDialogSubtasks(taskId);
-    } catch (error: any) {
-      toast.error(error.message || "Failed to update subtask");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to update subtask"));
     }
   };
 
@@ -3324,8 +2850,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       if (error) throw error;
       toast.success("Subtask deleted");
       fetchDialogSubtasks(taskId);
-    } catch (error: any) {
-      toast.error(error.message || "Failed to delete subtask");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to delete subtask"));
     }
   };
 
@@ -3338,8 +2864,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       if (error) throw error;
       toast.success("Subtask note saved");
       fetchDialogSubtasks(taskId);
-    } catch (error: any) {
-      toast.error(error.message || "Failed to save subtask note. Ensure 'note' column exists on task_subtasks.");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to save subtask note. Ensure 'note' column exists on task_subtasks."));
     }
   };
 
@@ -3360,8 +2886,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       fetchDialogRemarks(taskId);
       queryClient.invalidateQueries({ queryKey: ["my_tasks", user?.email] });
       queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
-    } catch (error: any) {
-      toast.error(error.message || "Failed to add remark");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to add remark"));
     } finally {
       setDialogSavingRemark(null);
     }
@@ -3377,8 +2903,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       queryClient.invalidateQueries({ queryKey: ["my_tasks", user?.email] });
       queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
       queryClient.invalidateQueries({ queryKey: ["all_tasks"] });
-    } catch (error: any) {
-      toast.error(error.message || "Failed to delete task");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to delete task"));
     }
   };
 
@@ -3404,8 +2930,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       }
       toast.success("Project update saved");
       fetchDialogProjectNote(projectId);
-    } catch (error: any) {
-      toast.error(error.message || "Failed to save project note");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to save project note"));
     }
   };
 
@@ -3442,8 +2968,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
       queryClient.invalidateQueries({ queryKey: ["all_tasks"] });
       queryClient.invalidateQueries({ queryKey: ["project_last_assignees"] });
-    } catch (error: any) {
-      toast.error(error.message || "Failed to assign task");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to assign task"));
     }
   };
 
@@ -3469,8 +2995,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       queryClient.invalidateQueries({ queryKey: ["my_tasks", user?.email] });
       queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
       queryClient.invalidateQueries({ queryKey: ["all_tasks"] });
-    } catch (error: any) {
-      toast.error(error.message || "Failed to update status");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to update status"));
     }
   };
 
@@ -3524,8 +3050,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       }
 
       queryClient.invalidateQueries({ queryKey: ["internal_unread", myEmail] });
-    } catch (error: any) {
-      toast.error(error.message || "Failed to load messages");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to load messages"));
     } finally {
       setChatMessagesLoading(false);
     }
@@ -3572,7 +3098,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [myEmail, activeChatMember, mainView]);
+  }, [myEmail, activeChatMember, mainView, queryClient]);
 
   useEffect(() => {
     chatScrollRef.current?.scrollTo({ top: chatScrollRef.current.scrollHeight, behavior: "smooth" });
@@ -3589,8 +3115,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         message: text,
       });
       if (error) throw error;
-    } catch (error: any) {
-      toast.error(error.message || "Failed to send message");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to send message"));
       setChatDraft(text);
     }
   };
@@ -3641,7 +3167,6 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
   
   const [multipleFiles, setMultipleFiles] = useState<File[]>([]);
   const [uploadingMultiple, setUploadingMultiple] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<Record<string, number>>({});
   const [uploadType, setUploadType] = useState<"single" | "multiple">("single");
 
   const [newCommunication, setNewCommunication] = useState({
@@ -3713,9 +3238,9 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
 
       toast.success('Image updated successfully!');
       refetch();
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error:', error);
-      toast.error(error.message || 'Failed to upload image');
+      toast.error(errorMessage(error, 'Failed to upload image'));
     } finally {
       setUploadingImage(null);
     }
@@ -3748,7 +3273,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
     totalValue: projects.reduce((sum: number, p: Project) => sum + (p.project_value || 0), 0),
   }), [projects]);
 
-  const PROJECT_PRIORITY_RANK: Record<string, number> = { high: 0, medium: 1, low: 2 };
+
 
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -3838,7 +3363,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
   // Overview Sheet metadata + Drive Links + Live Stage Progress per project
   const { data: overviewSheetData } = useQuery({
     queryKey: ["project_overview_sheet_meta", cardIds],
-    enabled: mainView === "projects" && viewMode === "dashboard" && cardIds.length > 0,
+    enabled: listDisplayMode === "sheet" && mainView === "projects" && viewMode === "dashboard" && cardIds.length > 0,
     staleTime: 5 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
     refetchOnWindowFocus: false,
@@ -3896,7 +3421,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
   // Track projects where onboarding email has been dispatched
   const { data: onboardingEmailSentProjects = new Set<string>() } = useQuery({
     queryKey: ["onboarding_email_sent_projects", emailProjectIds],
-    enabled: mainView === "projects" && emailProjectIds.length > 0,
+    enabled: mainView === "projects" && (viewMode === "detail" || listDisplayMode === "cards") && emailProjectIds.length > 0,
     staleTime: 5 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
     refetchOnWindowFocus: false,
@@ -3917,7 +3442,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
 
   const { data: lastAssigneeByProject = {} } = useQuery({
     queryKey: ["project_last_assignees", cardIds],
-    enabled: mainView === "projects" && viewMode === "dashboard" && cardIds.length > 0,
+    enabled: listDisplayMode === "cards" && mainView === "projects" && viewMode === "dashboard" && cardIds.length > 0,
     staleTime: 5 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
     refetchOnWindowFocus: false,
@@ -4173,8 +3698,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         .getPublicUrl(filePath);
 
       return urlData.publicUrl;
-    } catch (error: any) {
-      toast.error(error.message || "Failed to upload image");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to upload image"));
       return null;
     }
   };
@@ -4276,8 +3801,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       clearNewProjectImage();
       refetch();
       queryClient.invalidateQueries({ queryKey: ["onboarding_email_sent_projects"] });
-    } catch (error: any) {
-      toast.error(error.message);
+    } catch (error: unknown) {
+      toast.error(errorMessage(error));
     } finally {
       setProjectSaving(false);
     }
@@ -4373,8 +3898,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         setSelectedProject({ ...selectedProject, ...saved });
       }
       await refetch();
-    } catch (error: any) {
-      toast.error(error.message || "Failed to update project");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to update project"));
     } finally {
       setProjectSaving(false);
     }
@@ -4406,31 +3931,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       if (selectedProject) {
         refreshSection(selectedProject.id, "project_stages");
       }
-    } catch (error: any) {
-      toast.error(error.message);
-    }
-  };
-
-  const updateStageStatus = async (stageId: string, status: string) => {
-    try {
-      const payload = {
-        status,
-        ...(status === "completed" ? { completion_date: new Date().toISOString() } : {}),
-        ...(status === "in_progress" ? { start_date: new Date().toISOString() } : {}),
-      };
-      const { error } = await supabase
-        .from("project_stages")
-        .update(payload)
-        .eq("id", stageId);
-      
-      if (error) throw error;
-      
-      toast.success("Stage updated successfully");
-      if (selectedProject) {
-        refreshSection(selectedProject.id, "project_stages");
-      }
-    } catch (error: any) {
-      toast.error(error.message);
+    } catch (error: unknown) {
+      toast.error(errorMessage(error));
     }
   };
 
@@ -4546,8 +4048,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       refreshSection(selectedProject.id, "project_stages");
       // No need to wait for refetch() for UI to feel instant, but keep it for consistency
       refetch();
-    } catch (error: any) {
-      toast.error(error.message || "Failed to update stage");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to update stage"));
     }
   };
 
@@ -4606,8 +4108,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       toast.success("Remark saved");
       setOpenStageComment(null);
       refreshSection(selectedProject.id, "project_stages");
-    } catch (error: any) {
-      toast.error(error.message || "Failed to save remark");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to save remark"));
     } finally {
       setStageCommentSaving(null);
     }
@@ -4619,8 +4121,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
     const confirmed = await confirmAction({
       title: "Delete Stage?",
       description: `Remove "${stageLabel}" from this project?`,
-      confirmText: "Delete",
-      variant: "destructive",
+      confirmLabel: "Delete",
+      destructive: true,
     });
     if (!confirmed) return;
 
@@ -4685,34 +4187,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
 
       refetch();
       toast.success(`${stageLabel} deleted`);
-    } catch (error: any) {
-      toast.error(error?.message || "Failed to delete stage");
-    }
-  };
-
-  const syncDefaultProjectStages = async () => {
-    if (!selectedProject) return;
-    try {
-      const existingNames = new Set(projectStages.map((s) => (s.stage_name || "").toLowerCase()));
-      const toInsert = PROJECT_STAGES
-        .map((stage, index) => ({
-          project_id: selectedProject.id,
-          stage_name: stage.label,
-          stage_order: index + 1,
-          status: "pending" as const,
-        }))
-        .filter((s) => !existingNames.has(s.stage_name.toLowerCase()));
-
-      if (toInsert.length === 0) {
-        toast.info("All project stages are already loaded");
-        return;
-      }
-      const { error } = await supabase.from("project_stages").insert(toInsert);
-      if (error) throw error;
-      toast.success(`${toInsert.length} stages added`);
-      refreshSection(selectedProject.id, "project_stages");
-    } catch (error: any) {
-      toast.error(error.message || "Sync fail");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to delete stage"));
     }
   };
 
@@ -4749,8 +4225,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       if (selectedProject) {
         refreshSection(selectedProject.id, "project_departments");
       }
-    } catch (error: any) {
-      toast.error(error.message || "Failed to add department");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to add department"));
     }
   };
 
@@ -4787,8 +4263,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       if (selectedProject) {
         refreshSection(selectedProject.id, "project_departments");
       }
-    } catch (error: any) {
-      toast.error(error.message || "Failed to update department");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to update department"));
     }
   };
 
@@ -4817,8 +4293,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       if (selectedProject) {
         refreshSection(selectedProject.id, "project_departments");
       }
-    } catch (error: any) {
-      toast.error(error.message || "Failed to delete department");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to delete department"));
     }
   };
 
@@ -4886,8 +4362,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         void refreshSection(selectedProject.id, "project_departments");
       }
       queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
-    } catch (error: any) {
-      toast.error(error.message);
+    } catch (error: unknown) {
+      toast.error(errorMessage(error));
     }
   };
 
@@ -4912,8 +4388,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
       queryClient.invalidateQueries({ queryKey: ["all_tasks"] });
       queryClient.invalidateQueries({ queryKey: ["project_last_assignees"] });
-    } catch (error: any) {
-      toast.error(error.message);
+    } catch (error: unknown) {
+      toast.error(errorMessage(error));
     }
   };
 
@@ -4969,8 +4445,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       queryClient.invalidateQueries({ queryKey: ["my_tasks"] });
       queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
       queryClient.invalidateQueries({ queryKey: ["all_tasks"] });
-    } catch (error: any) {
-      toast.error(error.message);
+    } catch (error: unknown) {
+      toast.error(errorMessage(error));
     }
   };
 
@@ -5002,14 +4478,14 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       }
       queryClient.invalidateQueries({ queryKey: ["all_tasks_for_views"] });
       queryClient.invalidateQueries({ queryKey: ["all_tasks"] });
-    } catch (error: any) {
-      toast.error(error.message);
+    } catch (error: unknown) {
+      toast.error(errorMessage(error));
     }
   };
 
   const updatePaymentStatus = async (paymentId: string, status: string, paidDate?: string) => {
     try {
-      const updates: any = { status };
+      const updates: TablesUpdate<"payments"> = { status };
       
       if (status === 'paid') {
         updates.paid_date = paidDate || new Date().toISOString().split('T')[0];
@@ -5028,8 +4504,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       if (selectedProject) {
         refreshSection(selectedProject.id, "payments");
       }
-    } catch (error: any) {
-      toast.error(error.message);
+    } catch (error: unknown) {
+      toast.error(errorMessage(error));
     }
   };
 
@@ -5054,8 +4530,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       if (selectedProject) {
         refreshSection(selectedProject.id, "payments");
       }
-    } catch (error: any) {
-      toast.error(error.message);
+    } catch (error: unknown) {
+      toast.error(errorMessage(error));
     }
   };
 
@@ -5064,32 +4540,6 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
     agreement_type: "banega_brand",
     status: "not_sent",
   });
-
-  const addAgreement = async () => {
-    if (!newAgreement.title || !selectedProject) {
-      toast.error("Title is required");
-      return;
-    }
-
-    try {
-      const { error } = await supabase
-        .from("agreements")
-        .insert({
-          project_id: selectedProject.id,
-          title: newAgreement.title,
-          agreement_type: newAgreement.agreement_type,
-          status: newAgreement.status,
-        });
-
-      if (error) throw error;
-
-      toast.success("Agreement added successfully!");
-      setAgreementDialogOpen(false);
-      setNewAgreement({ title: "", agreement_type: "banega_brand", status: "not_sent" });
-    } catch (error: any) {
-      toast.error(error.message);
-    }
-  };
 
   const [newPayment, setNewPayment] = useState({
     payment_type: "client",
@@ -5125,8 +4575,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       if (selectedProject) {
         refreshSection(selectedProject.id, "payments");
       }
-    } catch (error: any) {
-      toast.error(error.message);
+    } catch (error: unknown) {
+      toast.error(errorMessage(error));
     }
   };
 
@@ -5187,8 +4637,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         refreshSection(selectedProject.id, "manufacturing_tracker");
       }
       
-    } catch (error: any) {
-      toast.error(error.message || "Failed to update manufacturing");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to update manufacturing"));
     }
   };
 
@@ -5244,55 +4694,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         refreshSection(selectedProject.id, "project_documents");
       }
       
-    } catch (error: any) {
-      toast.error(error.message || "Failed to upload document");
-    }
-  };
-
-  const addDocumentLink = async (folder: string) => {
-    if (!selectedProject) return;
-    const draft = folderLinkDrafts[folder] || { title: "", url: "" };
-    const raw = (draft.url || "").trim();
-    if (!raw) {
-      toast.error("Please enter a link");
-      return;
-    }
-    const parts = raw
-      .split(/[\n,]+/)
-      .map((x) => x.trim())
-      .filter(Boolean);
-    if (parts.length === 0) {
-      toast.error("Please enter a link");
-      return;
-    }
-    const titleBase = (draft.title || "").trim();
-    setFolderLinkSaving(folder);
-    try {
-      const rows = parts.map((url, idx) => {
-        const href = toClickableUrl(url);
-        const name = parts.length === 1
-          ? (titleBase || url)
-          : (titleBase ? `${titleBase} ${idx + 1}` : url);
-        return {
-          project_id: selectedProject.id,
-          folder,
-          file_name: name,
-          file_url: href,
-          file_size: null,
-          file_type: "link",
-          uploaded_by: user?.id,
-          version: 1,
-        };
-      });
-      const { error } = await supabase.from("project_documents").insert(rows);
-      if (error) throw error;
-      toast.success(rows.length > 1 ? `${rows.length} links added` : "Link added");
-      setFolderLinkDrafts((prev) => ({ ...prev, [folder]: { title: "", url: "" } }));
-      refreshSection(selectedProject.id, "project_documents");
-    } catch (error: any) {
-      toast.error(error.message || "Failed to add link");
-    } finally {
-      setFolderLinkSaving(null);
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to upload document"));
     }
   };
 
@@ -5358,8 +4761,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         refreshSection(selectedProject.id, "project_documents");
       }
       
-    } catch (error: any) {
-      toast.error(error.message || "Failed to upload files");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to upload files"));
     } finally {
       setUploadingMultiple(false);
     }
@@ -5390,8 +4793,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       toast.success("Document deleted");
       queryClient.setQueryData<Document[]>(["project-detail", selectedProject.id, "project_documents"], (prev = []) => prev.filter((d) => d.id !== doc.id));
       if (selectedProject) refreshSection(selectedProject.id, "project_documents");
-    } catch (error: any) {
-      toast.error(error.message || "Failed to delete document");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to delete document"));
     }
   };
 
@@ -5442,8 +4845,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         refreshSection(selectedProject.id, "client_communications");
       }
       
-    } catch (error: any) {
-      toast.error(error.message || "Failed to add communication");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to add communication"));
     }
   };
 
@@ -5553,7 +4956,9 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
     try {
       const imageUrl = await uploadNoteImageIfNeeded();
 
-      let insertPayload: any = {
+      const insertPayload: TablesInsert<"project_notes"> = {
+        content: "",
+        note_type: noteMode,
         project_id: selectedProject.id,
         created_by: user?.email || user?.id || null,
         created_by_email: user?.email || null,
@@ -5587,8 +4992,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       resetNoteForm();
       refreshSection(selectedProject.id, "project_notes");
       queryClient.invalidateQueries({ queryKey: ["project_last_notes"] });
-    } catch (error: any) {
-      toast.error(error.message || "Failed to save note");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to save note"));
     } finally {
       setNoteSaving(false);
     }
@@ -5601,7 +5006,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
     try {
       const imageUrl = await uploadNoteImageIfNeeded();
 
-      let updatePayload: any = {
+      const updatePayload: TablesUpdate<"project_notes"> = {
         updated_at: new Date().toISOString(),
       };
 
@@ -5628,8 +5033,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       resetNoteForm();
       refreshSection(selectedProject.id, "project_notes");
       queryClient.invalidateQueries({ queryKey: ["project_last_notes"] });
-    } catch (error: any) {
-      toast.error(error.message || "Failed to update note");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to update note"));
     } finally {
       setNoteSaving(false);
     }
@@ -5657,79 +5062,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         refreshSection(selectedProject.id, "project_notes");
       }
       queryClient.invalidateQueries({ queryKey: ["project_last_notes"] });
-    } catch (error: any) {
-      toast.error(error.message);
-    }
-  };
-
-
-  const saveProjectLinks = async (items: ProjectLinkItem[]) => {
-    if (!selectedProject) return;
-    setLinkSaving(true);
-    try {
-      const payload: any = {
-        project_id: selectedProject.id,
-        note_type: "drive_links",
-        title: "Drive Links",
-        content: serializeProjectLinks(items),
-        updated_at: new Date().toISOString(),
-      };
-      if (projectLinksNoteId) {
-        let { error } = await supabase.from("project_notes").update(payload).eq("id", projectLinksNoteId);
-        if (error && String(error.message || "").toLowerCase().includes("note_type")) {
-          const retry = await supabase.from("project_notes").update({ ...payload, note_type: "general" }).eq("id", projectLinksNoteId);
-          error = retry.error;
-        }
-        if (error) throw error;
-      } else {
-        let { data, error } = await supabase.from("project_notes").insert({
-          ...payload,
-          created_by: user?.email || null,
-          created_by_email: user?.email || null,
-        }).select("id").single();
-        if (error && String(error.message || "").toLowerCase().includes("note_type")) {
-          const retry = await supabase.from("project_notes").insert({
-            ...payload,
-            note_type: "general",
-            created_by: user?.email || null,
-            created_by_email: user?.email || null,
-          }).select("id").single();
-          data = retry.data;
-          error = retry.error;
-        }
-        if (error) throw error;
-        if (data?.id) setProjectLinksNoteId(data.id);
-      }
-      setProjectLinks(items);
-      toast.success("Links saved");
-    } catch (e: any) {
-      toast.error(e.message || "Failed to save links");
-    } finally {
-      setLinkSaving(false);
-    }
-  };
-
-  const addProjectLink = () => {
-    if (!newLink.url.trim() && !newLink.username.trim() && !newLink.title.trim()) {
-      toast.error("Enter a title, URL, or ID");
-      return;
-    }
-    const item: ProjectLinkItem = { ...newLink, id: `link_${Date.now()}` };
-    saveProjectLinks([item, ...projectLinks]);
-    setNewLink({ category: "Google Drive", title: "", url: "", username: "", password: "", note: "" });
-  };
-
-  const deleteProjectLink = (id: string) => {
-    saveProjectLinks(projectLinks.filter((x) => x.id !== id));
-  };
-
-  const copyText = async (text: string, label: string) => {
-    if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      toast.success(`${label} copied`);
-    } catch {
-      toast.error("Copy failed");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error));
     }
   };
 
@@ -5761,8 +5095,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       toast.success("Documentation saved!");
       setDocNoteEditing(false);
       refreshSection(selectedProject.id, "project_notes");
-    } catch (error: any) {
-      toast.error(error.message || "Failed to save documentation");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to save documentation"));
     }
   };
 
@@ -5803,8 +5137,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       }
       toast.success("Content calendar saved!");
       refreshSection(selectedProject.id, "project_notes");
-    } catch (error: any) {
-      toast.error(error.message || "Failed to save content calendar");
+    } catch (error: unknown) {
+      toast.error(errorMessage(error, "Failed to save content calendar"));
     } finally {
       setContentCalendarSaving(false);
     }
@@ -5931,8 +5265,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       if (selectedProject?.id === id) {
         handleBack();
       }
-    } catch (error: any) {
-      toast.error(error.message);
+    } catch (error: unknown) {
+      toast.error(errorMessage(error));
     }
   };
 
@@ -5989,8 +5323,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
 
       XLSX.writeFile(wb, `Projects_Export_${format(new Date(), 'dd-MM-yyyy')}.xlsx`);
       toast.success('Projects exported successfully!');
-    } catch (error: any) {
-      toast.error('Failed to export: ' + error.message);
+    } catch (error: unknown) {
+      toast.error('Failed to export: ' + errorMessage(error));
     }
   };
 
@@ -6020,11 +5354,11 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         const data = new Uint8Array(e.target?.result as ArrayBuffer);
         const workbook = XLSX.read(data, { type: 'array' });
         const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-        const jsonData = XLSX.utils.sheet_to_json(firstSheet);
+        const jsonData = XLSX.utils.sheet_to_json<Record<string, string | number>>(firstSheet);
         setImportPreview(jsonData.slice(0, 10));
         toast.success(`Found ${jsonData.length} rows in the file`);
-      } catch (error: any) {
-        toast.error('Failed to read file: ' + error.message);
+      } catch (error: unknown) {
+        toast.error('Failed to read file: ' + errorMessage(error));
       }
     };
     reader.readAsArrayBuffer(file);
@@ -6048,7 +5382,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       const XLSX = await import("xlsx");
       const workbook = XLSX.read(fileData as ArrayBuffer, { type: 'array' });
       const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-      const jsonData = XLSX.utils.sheet_to_json(firstSheet);
+      const jsonData = XLSX.utils.sheet_to_json<Record<string, string | number>>(firstSheet);
 
       if (!jsonData || jsonData.length === 0) {
         toast.error('No data found in the file');
@@ -6059,8 +5393,9 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
       let importedCount = 0;
       let skippedCount = 0;
 
-      for (const row of jsonData) {
-        const clientName = (row as any)['Client Name'] || (row as any)['client_name'] || (row as any)['name'];
+      for (const cells of jsonData) {
+        const row = Object.fromEntries(Object.entries(cells).map(([key, value]) => [key, String(value ?? "").trim()]));
+        const clientName = row['Client Name'] || row['client_name'] || row['name'];
         
         if (!clientName) {
           skippedCount++;
@@ -6072,36 +5407,27 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         const projectData = {
           project_id: projectId,
           name: clientName,
-          brand_name: (row as any)['Brand Name'] || (row as any)['brand_name'] || null,
-          project_type: (row as any)['Project Type'] || (row as any)['project_type'] || 'perfume',
-          priority: (row as any)['Priority'] || (row as any)['priority'] || 'medium',
-          project_value: Number((row as any)['Project Value'] || (row as any)['project_value'] || 0) || 0,
-          status: (row as any)['Status'] || (row as any)['status'] || 'active',
-          current_stage: (row as any)['Current Stage'] || (row as any)['current_stage'] || 'brand_identity',
-          completion_percentage: Number((row as any)['Completion %'] || (row as any)['completion'] || 0) || 0,
-          start_date: (row as any)['Start Date'] || (row as any)['start_date'] || null,
-          expected_launch_date: (row as any)['Expected Launch'] || (row as any)['expected_launch'] || null,
-          client_phone: (row as any)['Client Phone'] || (row as any)['client_phone'] || null,
-          client_email: (row as any)['Client Email'] || (row as any)['client_email'] || null,
-          client_address: (row as any)['Client Address'] || (row as any)['client_address'] || null,
+          brand_name: row['Brand Name'] || row['brand_name'] || null,
+          project_type: row['Project Type'] || row['project_type'] || 'perfume',
+          priority: row['Priority'] || row['priority'] || 'medium',
+          project_value: Number(row['Project Value'] || row['project_value'] || 0) || 0,
+          status: row['Status'] || row['status'] || 'active',
+          current_stage: row['Current Stage'] || row['current_stage'] || 'brand_identity',
+          completion_percentage: Number(row['Completion %'] || row['completion'] || 0) || 0,
+          start_date: row['Start Date'] || row['start_date'] || null,
+          expected_launch_date: row['Expected Launch'] || row['expected_launch'] || null,
+          client_phone: row['Client Phone'] || row['client_phone'] || null,
+          client_email: row['Client Email'] || row['client_email'] || null,
+          client_address: row['Client Address'] || row['client_address'] || null,
         };
 
-        if (projectData.start_date && typeof projectData.start_date === 'string') {
-          try {
-            const parts = projectData.start_date.split('-');
-            if (parts.length === 3) {
-              projectData.start_date = `${parts[2]}-${parts[1]}-${parts[0]}`;
-            }
-          } catch (e) {}
-        }
-
-        if (projectData.expected_launch_date && typeof projectData.expected_launch_date === 'string') {
-          try {
-            const parts = projectData.expected_launch_date.split('-');
-            if (parts.length === 3) {
-              projectData.expected_launch_date = `${parts[2]}-${parts[1]}-${parts[0]}`;
-            }
-          } catch (e) {}
+        for (const key of ["start_date", "expected_launch_date"] as const) {
+          const date = projectData[key];
+          if (date && /^\d{2}-\d{2}-\d{4}$/.test(date)) projectData[key] = date.split("-").reverse().join("-");
+          else if (date && /^\d+$/.test(date)) {
+            const parsed = XLSX.SSF.parse_date_code(Number(date));
+            if (parsed) projectData[key] = [parsed.y, String(parsed.m).padStart(2, "0"), String(parsed.d).padStart(2, "0")].join("-");
+          }
         }
 
         try {
@@ -6150,8 +5476,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
         excelInputRef.current.value = '';
       }
       refetch();
-    } catch (error: any) {
-      toast.error('Import failed: ' + error.message);
+    } catch (error: unknown) {
+      toast.error('Import failed: ' + errorMessage(error));
     } finally {
       setImporting(false);
     }
@@ -6272,9 +5598,9 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
             <CardContent className="py-12 text-center">
               <Shield className="h-10 w-10 mx-auto text-muted-foreground mb-3" />
               <p className="font-medium">Access restricted</p>
-              <p className="text-sm text-muted-foreground mt-1">The Task Assignment dashboard is only available to Admin. You can view your work in My Tasks.</p>
-              <Button className="mt-4" size="sm" onClick={() => setMainView("my_tasks")}>
-                <ClipboardList className="h-4 w-4 mr-2" /> Go to My Tasks
+              <p className="text-sm text-muted-foreground mt-1">The Task Assignment dashboard is only available to Admin. Open Projects to view your work.</p>
+              <Button className="mt-4" size="sm" onClick={() => setMainView("projects")}>
+                <ClipboardList className="h-4 w-4 mr-2" /> Go to Projects
               </Button>
             </CardContent>
           </Card>
@@ -6330,529 +5656,6 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
   }
 
   // ── MY TASKS VIEW ──
-  if (mainView === "my_tasks") {
-    const selectedTask = myTasks.find(t => t.id === selectedTaskId) || null;
-    
-    return (
-      <div className="space-y-6">
-        {TopNav}
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">My Tasks</h1>
-          <p className="text-muted-foreground text-sm">Your assigned tasks are displayed here</p>
-        </div>
-
-        {myTasksLoading ? (
-          <div className="flex items-center justify-center h-64">
-            <Loader2 className="h-8 w-8 animate-spin text-primary" />
-          </div>
-        ) : (
-          <>
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-              <StatCard
-                icon={ClipboardList}
-                label="Total Tasks"
-                value={myTaskStats.total}
-                color="blue"
-                active={myTaskStatusFilter === "all" && myTaskDueFilter === "all"}
-                onClick={() => applyMyTaskStatFilter("all")}
-              />
-              <StatCard
-                icon={Zap}
-                label="Active"
-                value={myTaskStats.active}
-                color="indigo"
-                active={myTaskStatusFilter === "in_progress"}
-                onClick={() => applyMyTaskStatFilter("active")}
-              />
-              <StatCard
-                icon={Clock}
-                label="Pending"
-                value={myTaskStats.pending}
-                color="yellow"
-                active={myTaskStatusFilter === "not_started"}
-                onClick={() => applyMyTaskStatFilter("pending")}
-              />
-              <StatCard
-                icon={AlertTriangle}
-                label="Overdue"
-                value={myTaskStats.overdue}
-                color="red"
-                active={myTaskDueFilter === "overdue"}
-                onClick={() => applyMyTaskStatFilter("overdue")}
-              />
-              <StatCard
-                icon={CheckCircle}
-                label="Completed"
-                value={myTaskStats.completed}
-                color="green"
-                active={myTaskStatusFilter === "completed"}
-                onClick={() => applyMyTaskStatFilter("completed")}
-              />
-              <StatCard
-                icon={CalendarDays}
-                label="Today's Tasks"
-                value={myTaskStats.today}
-                color="orange"
-                active={myTaskDueFilter === "today"}
-                onClick={() => applyMyTaskStatFilter("today")}
-              />
-            </div>
-
-            <Card>
-              <CardHeader className="pb-3">
-                <div className="flex flex-wrap gap-2">
-                  <Select value={myTaskDueFilter} onValueChange={setMyTaskDueFilter}>
-                    <SelectTrigger className="w-40"><SelectValue placeholder="Due date" /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Dates</SelectItem>
-                      <SelectItem value="overdue">Overdue</SelectItem>
-                      <SelectItem value="today">Due Today</SelectItem>
-                      <SelectItem value="this_week">This Week</SelectItem>
-                      <SelectItem value="later">Later</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Select value={myTaskPriorityFilter} onValueChange={setMyTaskPriorityFilter}>
-                    <SelectTrigger className="w-36"><SelectValue placeholder="Priority" /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Priority</SelectItem>
-                      <SelectItem value="urgent">🔴 Urgent</SelectItem>
-                      <SelectItem value="high">🟠 High</SelectItem>
-                      <SelectItem value="medium">🟡 Medium</SelectItem>
-                      <SelectItem value="low">🟢 Low</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Select value={myTaskStatusFilter} onValueChange={setMyTaskStatusFilter}>
-                    <SelectTrigger className="w-40"><SelectValue placeholder="Status" /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Status</SelectItem>
-                      <SelectItem value="not_started">Not Started</SelectItem>
-                      <SelectItem value="in_progress">Processing</SelectItem>
-                      <SelectItem value="review">Review</SelectItem>
-                      <SelectItem value="completed">Done</SelectItem>
-                      <SelectItem value="blocked">Blocked</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Select value={myTaskClientFilter} onValueChange={setMyTaskClientFilter}>
-                    <SelectTrigger className="w-44"><SelectValue placeholder="Client" /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Clients</SelectItem>
-                      {myTaskClients.map((c) => (
-                        <SelectItem key={c} value={c}>{c}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setMyTaskDueFilter("all");
-                      setMyTaskPriorityFilter("all");
-                      setMyTaskStatusFilter("all");
-                      setMyTaskClientFilter("all");
-                    }}
-                  >
-                    <X className="h-4 w-4 mr-1" />
-                    Clear
-                  </Button>
-                </div>
-              </CardHeader>
-            </Card>
-
-            {(() => {
-              const activeMyTasks = filteredMyTasks.filter(t => t.status !== "completed");
-              const completedMyTasks = filteredMyTasks.filter(t => t.status === "completed");
-              const tasksToRender =
-                myTaskStatusFilter === "completed"
-                  ? completedMyTasks
-                  : myTaskStatusFilter === "all"
-                    ? [...activeMyTasks, ...completedMyTasks]
-                    : activeMyTasks;
-              return (
-            <div className="space-y-3">
-              {tasksToRender.length === 0 && (
-                <Card><CardContent className="p-8 text-center text-muted-foreground">
-                  Task
-                </CardContent></Card>
-              )}
-              {myTaskStatusFilter !== "completed" && activeMyTasks.length > 0 && (
-                <div className="flex items-center gap-2 pt-1">
-                  <ClipboardList className="h-4 w-4 text-primary" />
-                  <h3 className="text-sm font-semibold">Active Tasks</h3>
-                  <Badge variant="outline" className="text-xs">{activeMyTasks.length}</Badge>
-                </div>
-              )}
-              {(myTaskStatusFilter === "completed" ? [] : activeMyTasks).map((task) => {
-                const bucket = getDueBucket(task.due_date);
-                const isExpanded = expandedMyTaskId === task.id;
-                const subtasks = myTaskSubtasks[task.id] || [];
-                const subtasksCompleted = subtasks.filter(s => s.status === "completed").length;
-                const draft = newSubtaskDraft[task.id] || { title: "", tag: "" };
-                const projectNote = task.project_id in projectNoteByProject ? projectNoteByProject[task.project_id] : undefined;
-                const noteDraftVal = projectNoteDraft[task.project_id] ?? "";
-                const isNoteEditing = !!projectNoteEditing[task.project_id];
-                return (
-                  <Card 
-                    key={task.id} 
-                    className={`${bucket === "overdue" && task.status !== "completed" ? "border-red-300" : ""} hover:shadow-md transition-shadow cursor-pointer`}
-                    onClick={() => handleTaskClick(task)}
-                  >
-                    <CardContent className="p-4">
-                      <div className="flex items-start justify-between flex-wrap gap-2">
-                        <div className="flex-1 min-w-[200px]">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleExpandMyTask(task.id, task.project_id);
-                              }}
-                              className="shrink-0 text-muted-foreground hover:text-foreground"
-                              title={isExpanded ? "Collapse" : "Expand: client details, project update, subtasks"}
-                            >
-                              <ChevronDown className={`h-4 w-4 transition-transform ${isExpanded ? "rotate-180" : ""}`} />
-                            </button>
-                            <span className="font-medium">{task.task_name}</span>
-                            <PriorityBadge priority={task.priority} />
-                            <StatusBadge status={task.status} />
-                            {subtasks.length > 0 && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-700 border border-violet-200">
-                                Completed {subtasksCompleted}/{subtasks.length} subtasks
-                              </span>
-                            )}
-                            {bucket === "overdue" && task.status !== "completed" && (
-                              <Badge variant="destructive" className="text-xs">Overdue</Badge>
-                            )}
-                          </div>
-                          {task.projects && (
-                            <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1">
-                              <Building2 className="h-3 w-3" /> {task.projects.name}
-                              {task.projects.brand_name ? ` • ${task.projects.brand_name}` : ""}
-                            </p>
-                          )}
-                          {task.description && (
-                            <p className="text-sm text-muted-foreground mt-1">{task.description}</p>
-                          )}
-                          {task.due_date && (
-                            <p className="text-xs text-muted-foreground mt-1">
-                              Due: {format(new Date(task.due_date), "dd MMM yyyy")}
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {task.employee_remarks && (
-                            <div className="text-xs text-blue-600 bg-blue-50 px-2 py-1 rounded-full border border-blue-200 max-w-xs truncate">
-                              💬 {task.employee_remarks}
-                            </div>
-                          )}
-                          <ChevronRight className="h-5 w-5 text-muted-foreground" />
-                        </div>
-                      </div>
-
-                      {isExpanded && (
-                        <div className="mt-4 pt-4 border-t space-y-4" onClick={(e) => e.stopPropagation()}>
-                          <div className="bg-amber-50/50 border border-amber-100 rounded-lg p-3">
-                            <p className="text-xs font-semibold flex items-center gap-1.5 text-amber-800 mb-2">
-                              <Clock className="h-3.5 w-3.5" /> Update / Remark History
-                            </p>
-                            {remarksHistoryLoadingFor === task.id ? (
-                              <div className="flex justify-center py-3"><Loader2 className="h-4 w-4 animate-spin" /></div>
-                            ) : (
-                              <div className="space-y-2 max-h-48 overflow-y-auto">
-                                {(myTaskRemarksHistory[task.id] || []).map((r) => (
-                                  <div key={r.id} className="bg-white border rounded-md p-2">
-                                    <p className="text-sm whitespace-pre-wrap">{r.remark}</p>
-                                    <p className="text-[10px] text-muted-foreground mt-1">
-                                      {r.created_by_name || r.created_by_email || "You"} • {format(new Date(r.created_at), "dd MMM yyyy, hh:mm a")}
-                                    </p>
-                                  </div>
-                                ))}
-                                {(myTaskRemarksHistory[task.id] || []).length === 0 && (
-                                  <p className="text-xs text-muted-foreground py-1">No updates yet — add one below.</p>
-                                )}
-                              </div>
-                            )}
-                            <div className="flex gap-2 mt-2">
-                              <Textarea
-                                rows={2}
-                                value={newRemarkDraft[task.id] || ""}
-                                onChange={(e) => setNewRemarkDraft((prev) => ({ ...prev, [task.id]: e.target.value }))}
-                                placeholder="e.g. Sample sent, waiting on client reply..."
-                                className="text-sm bg-white"
-                              />
-                              <Button
-                                size="sm"
-                                disabled={remarkSavingFor === task.id || !(newRemarkDraft[task.id] || "").trim()}
-                                onClick={() => addRemarkToHistory(task.id)}
-                              >
-                                {remarkSavingFor === task.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Save"}
-                              </Button>
-                            </div>
-                          </div>
-
-                          <div className="bg-muted/30 rounded-lg p-3">
-                            <p className="text-xs font-semibold flex items-center gap-1.5 mb-2">
-                              <Building2 className="h-3.5 w-3.5 text-blue-600" /> Client Dashboard
-                            </p>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                              <p><span className="text-muted-foreground">Client: </span><span className="font-medium">{task.projects?.name || "—"}</span></p>
-                              <p><span className="text-muted-foreground">Brand: </span><span className="font-medium">{task.projects?.brand_name || "—"}</span></p>
-                              {task.projects?.client_phone && (
-                                <p className="flex items-center gap-1"><Phone className="h-3 w-3 text-muted-foreground" /> {task.projects.client_phone}</p>
-                              )}
-                              {task.projects?.client_email && (
-                                <p className="flex items-center gap-1"><Mail className="h-3 w-3 text-muted-foreground" /> {task.projects.client_email}</p>
-                              )}
-                              {task.projects?.client_address && (
-                                <p className="flex items-center gap-1 sm:col-span-2"><MapPin className="h-3 w-3 text-muted-foreground" /> {task.projects.client_address}</p>
-                              )}
-                              {task.projects?.current_stage && (
-                                <p className="sm:col-span-2"><StageBadge stage={task.projects.current_stage} /></p>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="bg-blue-50/50 border border-blue-100 rounded-lg p-3">
-                            <div className="flex items-center justify-between mb-2">
-                              <p className="text-xs font-semibold flex items-center gap-1.5 text-blue-800">
-                                <StickyNote className="h-3.5 w-3.5" /> What's happening in this project (visible to whole team)
-                              </p>
-                              {!isNoteEditing ? (
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-6 text-xs px-2"
-                                  onClick={() => setProjectNoteEditing(prev => ({ ...prev, [task.project_id]: true }))}
-                                >
-                                  <Edit className="h-3 w-3 mr-1" />Edit
-                                </Button>
-                              ) : (
-                                <Button
-                                  size="sm"
-                                  className="h-6 text-xs px-2"
-                                  disabled={projectNoteSaving === task.project_id}
-                                  onClick={() => saveProjectTeamNote(task.project_id)}
-                                >
-                                  {projectNoteSaving === task.project_id ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Save className="h-3 w-3 mr-1" />}
-                                  Save
-                                </Button>
-                              )}
-                            </div>
-                            {projectNoteLoadingFor === task.project_id ? (
-                              <div className="flex justify-center py-3"><Loader2 className="h-4 w-4 animate-spin" /></div>
-                            ) : isNoteEditing ? (
-                              <Textarea
-                                rows={3}
-                                value={noteDraftVal}
-                                onChange={(e) => setProjectNoteDraft(prev => ({ ...prev, [task.project_id]: e.target.value }))}
-                                placeholder="e.g. Client sample approved, waiting on packaging vendor..."
-                                className="text-sm bg-white"
-                              />
-                            ) : (
-                              <p className="text-sm text-blue-900 whitespace-pre-wrap">
-                                {projectNote?.content || "No update yet — click Edit to add one."}
-                              </p>
-                            )}
-                            {projectNote?.updated_at && !isNoteEditing && (
-                              <p className="text-[10px] text-muted-foreground mt-1">
-                                Last updated: {format(new Date(projectNote.updated_at), "dd MMM yyyy, hh:mm a")}
-                              </p>
-                            )}
-                          </div>
-
-                          <div>
-                            <p className="text-xs font-semibold flex items-center gap-1.5 mb-2">
-                              <ListChecks className="h-3.5 w-3.5 text-violet-600" /> Subtasks
-                            </p>
-                            {subtaskLoadingFor === task.id ? (
-                              <div className="flex justify-center py-3"><Loader2 className="h-4 w-4 animate-spin" /></div>
-                            ) : (
-                              <div className="space-y-1.5">
-                                {subtasks.map((st) => (
-                                  <div key={st.id} className="flex items-center gap-2 border rounded-md px-2 py-1.5 bg-background">
-                                    <input
-                                      type="checkbox"
-                                      checked={st.status === "completed"}
-                                      onChange={() => toggleSubtaskStatus(st.id, task.id, st.status)}
-                                      className="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-primary cursor-pointer"
-                                    />
-                                    <span className={`text-sm flex-1 ${st.status === "completed" ? "line-through text-muted-foreground" : ""}`}>
-                                      {st.title}
-                                    </span>
-                                    <SubtaskTagBadge tag={st.tag} />
-                                    <Button
-                                      variant="ghost"
-                                      size="icon"
-                                      className="h-5 w-5 text-destructive"
-                                      onClick={() => deleteSubtask(st.id, task.id)}
-                                    >
-                                      <Trash2 className="h-3 w-3" />
-                                    </Button>
-                                  </div>
-                                ))}
-                                {subtasks.length === 0 && (
-                                  <p className="text-xs text-muted-foreground py-1">No subtasks yet — break this task down below.</p>
-                                )}
-                              </div>
-                            )}
-                            <div className="flex gap-2 mt-2">
-                              <Input
-                                value={draft.title}
-                                onChange={(e) => setNewSubtaskDraft(prev => ({ ...prev, [task.id]: { title: e.target.value, tag: prev[task.id]?.tag || "" } }))}
-                                placeholder="Add a subtask..."
-                                className="h-8 text-sm flex-1"
-                                onKeyDown={(e) => { if (e.key === "Enter") addSubtask(task.id); }}
-                              />
-                              <Select
-                                value={draft.tag}
-                                onValueChange={(v) => setNewSubtaskDraft(prev => ({ ...prev, [task.id]: { title: prev[task.id]?.title || "", tag: v } }))}
-                              >
-                                <SelectTrigger className="h-8 text-xs w-36"><SelectValue placeholder="Tag" /></SelectTrigger>
-                                <SelectContent>
-                                  {SUBTASK_TAGS.map(tag => <SelectItem key={tag} value={tag}>{tag}</SelectItem>)}
-                                </SelectContent>
-                              </Select>
-                              <Button size="sm" className="h-8" onClick={() => addSubtask(task.id)}>
-                                <Plus className="h-3.5 w-3.5 mr-1" />Add
-                              </Button>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    </CardContent>
-                  </Card>
-                );
-              })}
-
-              {(myTaskStatusFilter === "all" || myTaskStatusFilter === "completed") && completedMyTasks.length > 0 && (
-                <>
-                  <div className="flex items-center gap-2 pt-4">
-                    <CheckCircle className="h-4 w-4 text-green-600" />
-                    <h3 className="text-sm font-semibold">Completed Tasks</h3>
-                    <Badge variant="outline" className="text-xs">{completedMyTasks.length}</Badge>
-                  </div>
-                  {completedMyTasks.map((task) => {
-                    const bucket = getDueBucket(task.due_date);
-                    const isExpanded = expandedMyTaskId === task.id;
-                    const subtasks = myTaskSubtasks[task.id] || [];
-                    const subtasksCompleted = subtasks.filter(s => s.status === "completed").length;
-                    const draft = newSubtaskDraft[task.id] || { title: "", tag: "" };
-                    const projectNote = task.project_id in projectNoteByProject ? projectNoteByProject[task.project_id] : undefined;
-                    const noteDraftVal = projectNoteDraft[task.project_id] ?? "";
-                    const isNoteEditing = !!projectNoteEditing[task.project_id];
-                    return (
-                      <Card
-                        key={task.id}
-                        className="bg-muted/20 hover:shadow-md transition-shadow cursor-pointer opacity-90"
-                        onClick={() => handleTaskClick(task)}
-                      >
-                        <CardContent className="p-4">
-                          <div className="flex items-start justify-between flex-wrap gap-2">
-                            <div className="flex-1 min-w-[200px]">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    toggleExpandMyTask(task.id, task.project_id);
-                                  }}
-                                  className="shrink-0 text-muted-foreground hover:text-foreground"
-                                  title={isExpanded ? "Collapse" : "Expand"}
-                                >
-                                  <ChevronDown className={`h-4 w-4 transition-transform ${isExpanded ? "rotate-180" : ""}`} />
-                                </button>
-                                <span className="font-medium line-through text-muted-foreground">{task.task_name}</span>
-                                <PriorityBadge priority={task.priority} />
-                                <StatusBadge status={task.status} />
-                                {subtasks.length > 0 && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-700 border border-violet-200">
-                                    Completed {subtasksCompleted}/{subtasks.length} subtasks
-                                  </span>
-                                )}
-                              </div>
-                              {task.projects && (
-                                <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1">
-                                  <Building2 className="h-3 w-3" /> {task.projects.name}
-                                  {task.projects.brand_name ? ` • ${task.projects.brand_name}` : ""}
-                                </p>
-                              )}
-                              {task.due_date && (
-                                <p className="text-xs text-muted-foreground mt-1">
-                                  Due: {format(new Date(task.due_date), "dd MMM yyyy")}
-                                </p>
-                              )}
-                            </div>
-                            <ChevronRight className="h-5 w-5 text-muted-foreground shrink-0" />
-                          </div>
-                          {isExpanded && (
-                            <div className="mt-3 pt-3 border-t space-y-3" onClick={(e) => e.stopPropagation()}>
-                              <p className="text-xs text-muted-foreground">
-                                Task is complete. Click the card to view details.
-                              </p>
-                              {task.description && (
-                                <p className="text-sm text-muted-foreground">{task.description}</p>
-                              )}
-                              {subtasks.length > 0 && (
-                                <div className="space-y-1">
-                                  <p className="text-xs font-semibold flex items-center gap-1">
-                                    <ListChecks className="h-3.5 w-3.5" /> Subtasks
-                                  </p>
-                                  {subtasks.map((st) => (
-                                    <div key={st.id} className="text-sm flex items-center gap-2">
-                                      <CheckCircle className="h-3 w-3 text-green-600" />
-                                      <span className={st.status === "completed" ? "line-through text-muted-foreground" : ""}>
-                                        {st.title}
-                                      </span>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </CardContent>
-                      </Card>
-                    );
-                  })}
-                </>
-              )}
-            </div>
-              );
-            })()}
-          </>
-        )}
-
-        {taskDetailDialogOpen && <TaskDetailDialog
-          open={taskDetailDialogOpen}
-          onOpenChange={(open) => {
-            setTaskDetailDialogOpen(open);
-            if (!open) setSelectedTaskId(null);
-          }}
-          task={selectedTask}
-          itTeam={itTeam}
-          subtasks={selectedTaskId ? dialogSubtasks[selectedTaskId] || [] : []}
-          remarks={selectedTaskId ? dialogRemarks[selectedTaskId] || [] : []}
-          projectNote={selectedTask ? dialogProjectNotes[selectedTask.project_id] || null : null}
-          currentUserEmail={user?.email || ""}
-          onStatusChange={handleDialogStatusChange}
-          onAssign={handleDialogAssign}
-          onAddSubtask={handleDialogAddSubtask}
-          onToggleSubtask={handleDialogToggleSubtask}
-          onDeleteSubtask={handleDialogDeleteSubtask}
-          onUpdateSubtaskNote={handleDialogUpdateSubtaskNote}
-          onAddRemark={handleDialogAddRemark}
-          onDeleteTask={handleDialogDeleteTask}
-          onSaveProjectNote={handleDialogSaveProjectNote}
-          onFetchSubtasks={fetchDialogSubtasks}
-          onFetchRemarks={fetchDialogRemarks}
-          subtasksLoading={selectedTaskId ? dialogSubtasksLoading[selectedTaskId] || false : false}
-          remarksLoading={selectedTaskId ? dialogRemarksLoading[selectedTaskId] || false : false}
-          savingRemark={selectedTaskId ? dialogSavingRemark === selectedTaskId : false}
-          projectNoteLoading={selectedTask ? dialogProjectNotesLoading[selectedTask.project_id] || false : false}
-        />}
-      </div>
-    );
-  }
-
-  // ── TEAM CHAT VIEW ──
   if (mainView === "chat") {
     return (
       <div className="space-y-4">
@@ -7179,8 +5982,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
                   } else {
                     toast.error(`Email delivery failed: ${res.error || "Check RESEND_API_KEY in .env"}`, { id: "resend-process-mail" });
                   }
-                } catch (err: any) {
-                  toast.error("Failed to send email: " + err.message, { id: "resend-process-mail" });
+                } catch (err: unknown) {
+                  toast.error("Failed to send email: " + errorMessage(err), { id: "resend-process-mail" });
                 }
               }}
             />
@@ -7546,7 +6349,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
                       <SelectTrigger className="w-44 h-8 text-xs"><SelectValue placeholder="Filter by assignee" /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="all">All Tasks</SelectItem>
-                        <SelectItem value="mine">My Tasks</SelectItem>
+                        <SelectItem value="mine">Assigned to me</SelectItem>
                         {itTeam.map(m => <SelectItem key={m.id} value={m.email}>{m.name}</SelectItem>)}
                       </SelectContent>
                     </Select>
@@ -7676,8 +6479,8 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
                                     }
                                     toast.success(`${stage} → ${checked ? 'Completed' : 'Pending'}`);
                                     refreshSection(selectedProject.id, "manufacturing_tracker");
-                                  } catch (error: any) {
-                                    toast.error(error.message || "Failed to update stage");
+                                  } catch (error: unknown) {
+                                    toast.error(errorMessage(error, "Failed to update stage"));
                                   }
                                 }}
                               />
@@ -8965,6 +7768,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
           </p>
         </div>
         <div className="flex gap-2 flex-wrap">
+          <Button variant="outline" size="sm" onClick={() => navigate("/projects?view=schedule")}><CalendarClock className="mr-2 h-4 w-4" />Work Schedule</Button>
           <Button variant="outline" size="sm" onClick={exportToExcel}>
             <FileDown className="mr-2 h-4 w-4" />
             Export Excel
@@ -9189,7 +7993,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
               <SelectTrigger className="w-36"><SelectValue placeholder="Priority" /></SelectTrigger>
               <SelectContent><SelectItem value="all">All Priority</SelectItem>{PROJECT_PRIORITIES.map(p => <SelectItem key={p.value} value={p.value}>{p.icon} {p.label}</SelectItem>)}</SelectContent>
             </Select>
-            <Select value={sortBy} onValueChange={(v: any) => setSortBy(v)}>
+            <Select value={sortBy} onValueChange={v => { if (v === "newest" || v === "date_asc" || v === "date_desc" || v === "priority") setSortBy(v); }}>
               <SelectTrigger className="w-48"><SelectValue placeholder="Sort by" /></SelectTrigger>
               <SelectContent><SelectItem value="newest">🕒 Newest First</SelectItem><SelectItem value="date_asc">Launch Date (Nearest)</SelectItem><SelectItem value="date_desc">Launch Date (Farthest)</SelectItem><SelectItem value="priority">⚡ Priority (High → Low)</SelectItem></SelectContent>
             </Select>
@@ -9353,7 +8157,7 @@ function ProjectWorkspace({ activeProjectId, filters }: { activeProjectId: strin
                     <tbody>
                       {importPreview.map((row, idx) => (
                         <tr key={idx} className="border-b hover:bg-muted/30">
-                          {Object.values(row).map((val: any, colIdx) => (
+                          {Object.values(row).map((val, colIdx) => (
                             <td key={colIdx} className="px-3 py-1.5 max-w-[150px] truncate">{String(val || '')}</td>
                           ))}
                         </tr>

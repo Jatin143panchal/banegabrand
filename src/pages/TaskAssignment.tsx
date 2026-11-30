@@ -1,3 +1,4 @@
+import type { TablesInsert } from "@/integrations/supabase/types";
 import { LeadAssignmentReview, type AssignmentRequest } from "@/components/LeadAssignmentReview";
 import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -61,7 +62,7 @@ export default function TaskAssignment() {
   const [form, setForm] = useState({ title: "", type: "task", description: "", assigned_to: "", due_date: "", contact_name: "" });
 
   const assignTask = useMutation({
-    mutationFn: async (task: any) => {
+    mutationFn: async (task: Omit<TablesInsert<"activities">, "user_id">) => {
       const { error } = await supabase.from("activities").insert({
         ...task,
         user_id: task.assigned_to || user!.id,
@@ -89,7 +90,7 @@ export default function TaskAssignment() {
 
   const updateBusinessStatus = useMutation({
     mutationFn: async ({ id, business_status }: { id: string; business_status: string }) => {
-      const { error } = await supabase.from("leads").update({ business_status } as any).eq("id", id);
+      const { error } = await supabase.from("leads").update({ business_status }).eq("id", id);
       if (error) throw error;
     },
     onSuccess: () => {
@@ -110,7 +111,7 @@ export default function TaskAssignment() {
     if (!form.title) return;
     await assignTask.mutateAsync({
       title: form.title,
-      type: form.type,
+      type: form.type as TablesInsert<"activities">["type"],
       description: form.description || null,
       assigned_to: form.assigned_to || null,
       due_date: form.due_date || null,

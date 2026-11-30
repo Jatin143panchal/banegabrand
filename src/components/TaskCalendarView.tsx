@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/errorMessage";
 import { useState, useRef, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -176,8 +177,8 @@ export default function TaskCalendarView({
       setSelectedDate(next);
       setCurrentMonth(next);
       toast.success(`Due date → ${format(next, "dd MMM yyyy")} ✓`);
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to update due date");
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, "Failed to update due date"));
     } finally {
       setSavingDueDate(false);
     }
@@ -239,8 +240,8 @@ export default function TaskCalendarView({
       });
       setAddTaskOpen(false);
       toast.success("Task added from calendar");
-    } catch (e: any) {
-      toast.error(e?.message || "Failed to add task");
+    } catch (e: unknown) {
+      toast.error(errorMessage(e, "Failed to add task"));
     } finally {
       setAdding(false);
     }

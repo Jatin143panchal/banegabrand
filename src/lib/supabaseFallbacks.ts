@@ -20,6 +20,14 @@ export interface EmployeeEditProfilePayload {
   role?: string;
 }
 
+export function isMissingTableError(error: { code?: string | null; message?: string | null } | null | undefined): boolean {
+  if (!error) return false;
+  const code = String(error.code ?? "");
+  if (code === "PGRST205" || code === "42P01") return true;
+  const msg = String(error.message ?? "").toLowerCase();
+  return msg.includes("could not find the table") || msg.includes("does not exist");
+}
+
 export function isMissingFunctionError(
   error: { code?: string | null; message?: string | null; status?: number | null } | null | undefined
 ): boolean {

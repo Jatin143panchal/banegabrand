@@ -129,15 +129,21 @@ export default function EmployeeDirectory() {
     }
   };
 
-  const roleFor = (uid: string) => roles.find(r => r.user_id === uid)?.role ?? "employee";
+  const primaryRoles = useMemo(() => {
+    const byUser = new Map<string, string>();
+    for (const entry of roles) {
+      if (!byUser.has(entry.user_id)) byUser.set(entry.user_id, entry.role);
+    }
+    return byUser;
+  }, [roles]);
   const filteredProfiles = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return profiles;
     return profiles.filter(p =>
       (p.display_name || "").toLowerCase().includes(q) ||
-      formatRoleLabel(roleFor(p.user_id)).toLowerCase().includes(q)
+      formatRoleLabel(primaryRoles.get(p.user_id) ?? "employee").toLowerCase().includes(q)
     );
-  }, [profiles, roles, search]);
+  }, [profiles, primaryRoles, search]);
 
   if (!canView) return <div className="p-8 text-center text-muted-foreground">Access restricted to Owner, Admin and HR.</div>;
   if (loading) return <div className="flex items-center justify-center h-64"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>;
@@ -184,7 +190,7 @@ export default function EmployeeDirectory() {
               </Avatar>
               <div className="flex-1 min-w-0">
                 <p className="font-medium truncate">{p.display_name ?? "Unnamed"}</p>
-                <Badge variant="outline" className="mt-1 text-xs">{formatRoleLabel(roleFor(p.user_id))}</Badge>
+                <Badge variant="outline" className="mt-1 text-xs">{formatRoleLabel(primaryRoles.get(p.user_id) ?? "employee")}</Badge>
               </div>
               <Eye className="h-4 w-4 text-muted-foreground" />
             </CardContent>
@@ -205,7 +211,7 @@ export default function EmployeeDirectory() {
                   </Avatar>
                   <div className="flex-1">
                     <DialogTitle>{selected.display_name ?? "Unnamed"}</DialogTitle>
-                    <Badge variant="outline" className="mt-1">{formatRoleLabel(roleFor(selected.user_id))}</Badge>
+                    <Badge variant="outline" className="mt-1">{formatRoleLabel(primaryRoles.get(selected.user_id) ?? "employee")}</Badge>
                   </div>
                   <div className="flex gap-2">
                     {isAdmin && canManageTargetAccount({
