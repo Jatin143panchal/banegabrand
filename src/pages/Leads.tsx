@@ -1323,14 +1323,14 @@ export default function Leads() {
     followup: (l: DbLead) => dueFollowup(l, crmToday())
   }), []);
 
-  const filtered = useMemo(() => {
+  const matchingLeads = useMemo(() => {
     const presetFn = filterPresetOptions[filterPreset as keyof typeof filterPresetOptions] || (() => true);
     const searchLower = search.trim().toLowerCase();
-    const fromTime = dateFrom ? (parseSafeDate(dateFrom)?.getTime() ?? null) : null;
-    const toTime = dateTo ? (parseSafeDate(dateTo + "T23:59:59")?.getTime() ?? parseSafeDate(dateTo)?.getTime() ?? null) : null;
+    const fromTime = dateFrom ? (parseSafeDate(dateFrom + "T00:00:00")?.getTime() ?? null) : null;
+    const toTime = dateTo ? (parseSafeDate(dateTo + "T23:59:59.999")?.getTime() ?? parseSafeDate(dateTo)?.getTime() ?? null) : null;
     
     return leads.filter(l => {
-      if (!matchesLeadSection(l, section)) return false;
+      if (!canAssign && (!user?.id || l.assigned_to !== user.id)) return false;
 
       const matchSearch =
         !searchLower ||
@@ -1358,17 +1358,19 @@ export default function Leads() {
 
       if (fromTime !== null || toTime !== null) {
         const createdTime = parseSafeDate(l.created_at)?.getTime() ?? null;
-        if (fromTime !== null && createdTime !== null && createdTime < fromTime) return false;
-        if (toTime !== null && createdTime !== null && createdTime > toTime) return false;
+        if (createdTime === null) return false;
+        if (fromTime !== null && createdTime < fromTime) return false;
+        if (toTime !== null && createdTime > toTime) return false;
       }
 
       return presetFn(l);
     });
-  }, [leads, section, search, filterStatus, filterStage, filterAssignment, 
+  }, [leads, canAssign, search, filterStatus, filterStage, filterAssignment,
       filterLeadType, filterBudget, filterTemperature, dateFrom, dateTo, 
       filterPreset, employeeFilter, user?.id, filterPresetOptions]);
 
   const dashboardLeads = useMemo(() => {
+    const filtered = matchingLeads.filter(lead => matchesLeadSection(lead, section));
     let base: DbLead[];
     const effectiveStatsFilter = section === "directory" ? statsFilter : "all";
     switch (effectiveStatsFilter) {
@@ -1387,18 +1389,12 @@ export default function Leads() {
         base = filtered.filter(l => l.temperature === effectiveStatsFilter);
         break;
       case "converted":
-        base = filtered.filter(l => l.stage === "converted");
+        base = filtered.filter(isConvertedLead);
         break;
       case "all":
       default:
         base = filtered;
         break;
-    }
-
-    // Employees: table shows only their assigned leads (pool is a separate section)
-    // Only restrict if roles are completely loaded and user is confirmed NOT an admin
-    if (!rolesLoading && !canAssign && user?.id) {
-      base = base.filter(l => l.assigned_to === user.id);
     }
 
     if (section === "directory" && !showAllLeads && effectiveStatsFilter === "all") {
@@ -1412,7 +1408,7 @@ export default function Leads() {
       });
     }
     return base;
-  }, [filtered, section, statsFilter, showAllLeads, canAssign, rolesLoading, user?.id]);
+  }, [matchingLeads, section, statsFilter, showAllLeads]);
 
   const totalPages = Math.ceil(dashboardLeads.length / itemsPerPage);
   const currentItems = useMemo(() => {
@@ -1753,19 +1749,7 @@ export default function Leads() {
     }
   }, [detailLead, logActivity, fetchLeads, setLeads]);
 
-  const matchesEmployeeScope = useCallback(
-    (lead: DbLead) => {
-      const isEmp = !rolesLoading && !canAssign && !!user?.id;
-      if (isEmp && lead.assigned_to !== user?.id) return false;
-      if (employeeFilter === "unassigned") return !lead.assigned_to;
-      if (employeeFilter) return lead.assigned_to === employeeFilter;
-      return true;
-    },
-    [canAssign, rolesLoading, user?.id, employeeFilter]
-  );
-
   const stats = useMemo(() => {
-    let activeLeadCount = 0;
     let totalLeads = 0;
     let totalValue = 0;
     let convertedCount = 0;
@@ -1778,10 +1762,8 @@ export default function Leads() {
 
     const todayDateStr = new Date().toDateString();
 
-    for (const l of leads) {
+    for (const l of matchingLeads) {
       if (isDeletedLead(l)) continue;
-      activeLeadCount++;
-      if (!matchesEmployeeScope(l)) continue;
       totalLeads++;
       if (l.value) totalValue += l.value;
       if (l.status === "converted" || l.stage === "converted") convertedCount++;
@@ -1801,8 +1783,8 @@ export default function Leads() {
       }
     }
 
-    return { activeLeadCount, totalLeads, totalValue, convertedCount, lostCount, hotCount, warmCount, coldCount, todayCount, followupCount };
-  }, [leads, matchesEmployeeScope]);
+    return { totalLeads, totalValue, convertedCount, lostCount, hotCount, warmCount, coldCount, todayCount, followupCount };
+  }, [matchingLeads]);
 
   // Pre-computed employee lead counts (single pass)
   const employeeLeadStats = useMemo(() => {
@@ -1812,13 +1794,13 @@ export default function Leads() {
     let assignedTotal = 0;
     let unassignedTotal = 0;
 
-    for (const l of leads) {
+    for (const l of matchingLeads) {
       if (isDeletedLead(l)) continue;
       if (l.assigned_to) {
         assignedTotal++;
         if (dueFollowup(l, crmToday())) pendingCounts.set(l.assigned_to, (pendingCounts.get(l.assigned_to) ?? 0) + 1);
         assignedCounts.set(l.assigned_to, (assignedCounts.get(l.assigned_to) || 0) + 1);
-        if (l.stage === "converted") {
+        if (isConvertedLead(l)) {
           convertedCounts.set(l.assigned_to, (convertedCounts.get(l.assigned_to) || 0) + 1);
         }
       } else {
@@ -1827,27 +1809,25 @@ export default function Leads() {
     }
 
     return { assignedCounts, convertedCounts, pendingCounts, assignedTotal, unassignedTotal };
-  }, [leads]);
+  }, [matchingLeads]);
 
   // Pre-computed stage counts
   const stageCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const l of leads) {
+    for (const l of matchingLeads) {
       if (isDeletedLead(l)) continue;
-      if (!matchesEmployeeScope(l)) continue;
       const stage = l.stage || "";
       counts.set(stage, (counts.get(stage) || 0) + 1);
     }
     return counts;
-  }, [leads, matchesEmployeeScope]);
+  }, [matchingLeads]);
 
   const tabCounts = useMemo(() => {
     let meetingsBooked = 0;
     let converted = 0;
     let lost = 0;
     let deleted = 0;
-    for (const l of leads) {
-      if (!matchesEmployeeScope(l)) continue;
+    for (const l of matchingLeads) {
       if (isDeletedLead(l)) {
         deleted++;
         continue;
@@ -1857,7 +1837,7 @@ export default function Leads() {
       if (isLostLead(l)) lost++;
     }
     return { meetingsBooked, converted, lost, deleted };
-  }, [leads, matchesEmployeeScope]);
+  }, [matchingLeads]);
 
   // Pre-sorted employee list with counts
   const sortedEmployees = useMemo(() => {
@@ -2362,7 +2342,7 @@ export default function Leads() {
       </Card>
 
       </>}
-      {section === "followups" && <FollowUpSection leads={leads.filter(l => !isDeletedLead(l) && (canAssign || l.assigned_to === user?.id))} onOpenLead={openLeadDetail} />}
+      {section === "followups" && <FollowUpSection leads={matchingLeads.filter(l => !isDeletedLead(l))} onOpenLead={openLeadDetail} />}
 
       {isLeadTableSection && <Card>
         <CardHeader className="gap-2 border-b bg-muted/20 p-4 sm:p-5">
@@ -2571,9 +2551,6 @@ export default function Leads() {
                 ) : (
                   <>Showing <span style={{ color: "#f97316" }}>Today's + Follow-up</span> leads: <span className="text-primary">{dashboardLeads.length}</span></>
                 )}
-                {section === "directory" && dashboardLeads.length !== stats.activeLeadCount && showAllLeads && (
-                  <span className="text-muted-foreground font-normal"> (filtered from {stats.activeLeadCount})</span>
-                )}
               </p>
               {section === "directory" && (
                 <Button
@@ -2743,7 +2720,7 @@ export default function Leads() {
 
       }
       {empModalOpen && (
-        <EmployeeLeadCountModal leads={leads} profiles={typedProfiles} open={empModalOpen} onClose={() => setEmpModalOpen(false)} onFilterByEmployee={(userId) => { setEmployeeFilter(userId); setFilterAssignment("all"); setSection("directory"); }} />
+        <EmployeeLeadCountModal leads={matchingLeads} profiles={typedProfiles} open={empModalOpen} onClose={() => setEmpModalOpen(false)} onFilterByEmployee={(userId) => { setEmployeeFilter(userId); setFilterAssignment("all"); setSection("directory"); }} />
       )}
 
       <Dialog open={!!detailLead} onOpenChange={() => setDetailLead(null)}>

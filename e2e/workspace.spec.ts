@@ -8,7 +8,7 @@ const projects = Array.from({ length: 25 }, (_, i) => ({
   created_at: now, updated_at: now, priority: "medium", current_stage: "brand_identity",
 }));
 
-async function mockWorkspace(page: Page) {
+async function mockWorkspace(page: Page, leads: Record<string, unknown>[] = [{ id: userId, name: "Demo lead", created_at: now, stage: "new", status: "new" }]) {
   const reads: URL[] = [];
   const writes: string[] = [];
   const errors: string[] = [];
@@ -37,7 +37,7 @@ async function mockWorkspace(page: Page) {
       const code = url.searchParams.get("project_id")?.slice(3);
       rows = projects.filter(project => (!id || project.id === id) && (!code || project.project_id === code));
     }
-    if (table === "leads") rows = [{ id: userId, name: "Demo lead", created_at: now, stage: "new", status: "new" }];
+    if (table === "leads") rows = leads;
     if (table === "project_documents") rows = [{
       id: "doc-1", folder: "Other", project_id: projects[0].id, file_name: "Brief.pdf", file_type: "application/pdf", created_at: now,
     }];
@@ -421,4 +421,32 @@ test("admin cannot edit other admins or owners and cannot promote employees to a
   const addDialog = page.getByRole("dialog");
   await expect(addDialog.getByText("Only the Owner can create Admin accounts.")).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("created-date filter updates lead tabs, rows and totals together", async ({ page }) => {
+  const recent = { created_at: "2026-11-30T12:00:00", stage: "converted", status: "converted", sub_stage: "meeting_booked" };
+  await mockWorkspace(page, [
+    { ...recent, id: "one", name: "Recent meeting" },
+    { ...recent, id: "two", name: "Prior meeting", created_at: now },
+    { ...recent, id: "three", name: "Deleted meeting", business_status: "deleted" },
+    { id: "four", name: "Prior lost", stage: "lost", status: "lost", created_at: now },
+  ]);
+  await page.goto("/leads");
+  const tabs = page.getByRole("navigation", { name: "Lead views" });
+  const converted = tabs.getByRole("button", { name: /Converted/ });
+  await expect(converted).toContainText("2");
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  await page.getByLabel("Created from", { exact: true }).fill("2026-11-30");
+  await expect(converted).toContainText("1");
+  await expect(tabs.getByRole("button", { name: /Meetings Booked/ })).toContainText("1");
+  await expect(tabs.getByRole("button", { name: /Lost Leads/ })).toContainText("0");
+  await expect(tabs.getByRole("button", { name: /Deleted Leads/ })).toContainText("1");
+  await converted.click();
+  await expect(page.getByRole("row").filter({ hasText: "Recent meeting" })).toHaveCount(1);
+  await expect(page.getByRole("row").filter({ hasText: "Prior meeting" })).toHaveCount(0);
+  await page.getByLabel("Created from", { exact: true }).fill("2026-12-01");
+  await expect(converted).toContainText("0");
+  await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await expect(converted).toContainText("2");
+  await expect(page.getByRole("row").filter({ hasText: "Prior meeting" })).toHaveCount(1);
 });
