@@ -36,73 +36,31 @@ Then open [SQL Editor](https://supabase.com/dashboard/project/joxgjpkuwwalxhxuge
 
 Run each file in `supabase/migrations/` **in filename order** (oldest timestamp first).
 
-## 3. Create login users (seed)
+## Staff accounts and email
 
-**Already done if you ran setup** — all 7 accounts created via signup API.
+For an existing project apply pending migrations in order, including
+`20261201090000_secure_provisioning_and_mail.sql`. Disable public signup in hosted Auth settings.
+For a new project, supply VITE_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY,
+CRM_OWNER_EMAIL and CRM_OWNER_PASSWORD securely in the shell environment and run
+`npm run db:seed` once after migrating. Use a work mailbox you control and a unique
+password of at least 16 characters. Existing accounts are never overwritten by this command.
+Owners and admins can provision staff from Employees > Add Employee.
 
-**Option A — Publishable key only (no service_role needed)**
-
-```powershell
-npm run db:seed:public
-```
-
-**Option B — Service role (admin API, reset passwords)**
-
-```powershell
-$env:SUPABASE_SERVICE_ROLE_KEY="YOUR_SERVICE_ROLE_KEY"
-npm run db:seed
-```
-
-**Option C — Edge function**
-
-```bash
-supabase functions deploy seed-users --project-ref joxgjpkuwwalxhxugejg
-```
-
-2. In Dashboard → **Project Settings → API**, copy **service_role** key (secret).
-
-3. Run seed:
-
-```bash
-curl -X POST "https://joxgjpkuwwalxhxugejg.supabase.co/functions/v1/seed-users" ^
-  -H "Authorization: Bearer YOUR_SERVICE_ROLE_KEY"
-```
-
-Or create the same users manually in **Authentication → Users** with the emails/passwords below.
-
-## 4. Login accounts (Gmail-style)
-
-| Role | Email | Password |
-|------|--------|----------|
-| **Owner** | banegabrand.owner@gmail.com | `BanegaBrand@Owner1` |
-| **Admin** | banegabrand.admin@gmail.com | `BanegaBrand@Admin1` |
-| **HR Manager** | banegabrand.hr@gmail.com | `BanegaBrand@Hr1` |
-| **Team Lead** | banegabrand.tl@gmail.com | `BanegaBrand@Tl1` |
-| **Employee** | banegabrand.amit@gmail.com | `BanegaBrand@Emp1` |
-| **Employee** | banegabrand.priya@gmail.com | `BanegaBrand@Emp2` |
-| **Employee** | banegabrand.raj@gmail.com | `BanegaBrand@Emp3` |
-
-> These are **app login emails** for Supabase Auth. They do not need to be real Gmail inboxes unless you enable email confirmation. For production, replace with your team’s real Gmail addresses and re-run seed.
-
-## 5. Auth settings (Dashboard)
-
-- **Authentication → Providers → Email**: enable Email provider  
-- For quick testing: disable **Confirm email** so logins work immediately  
-- **URL configuration**: add `http://localhost:5173` to Site URL / Redirect URLs
-
-## 6. Troubleshooting
-
-- **Invalid API key**: confirm publishable key in `.env` matches Dashboard → API  
-- **Role / permission errors**: run migration `20260604130000_banegabrand_gmail_roles.sql` and seed again  
-- **Enum errors on lead status**: run `20260604120000_lead_status_extended.sql`
-
-## Employee accounts
-
-For an existing CRM database, apply `supabase/migrations/20261125090000_employee_accounts.sql` and then `supabase/migrations/20261125091000_lead_fields.sql` followed by `supabase/migrations/20261125100000_telecaller.sql` before deploying the frontend or the function. Deploy both account-management functions to the same Supabase project as the frontend.
+Deploy the frontend and the updated Edge Functions to the same project:
 
 ```sh
-supabase functions deploy create-employee --project-ref joxgjpkuwwalxhxugejg
 supabase functions deploy seed-users
+supabase functions deploy send-email
+supabase functions deploy send-onboarding-email
+supabase functions deploy create-employee
+supabase functions deploy update-employee-password
 ```
 
-An existing owner or admin can open **Employees > Add Employee**, choose Employee, Telecaller or Admin and set a login password. Newly self-registered users receive the employee role. The seed function requires server-side service-role authorization.
+Configure RESEND_API_KEY and FROM_EMAIL as Edge Function secrets, or configure SMTP_USER,
+SMTP_PASS, SMTP_HOST, SMTP_PORT and SMTP_FROM_EMAIL there. Custom email and onboarding require an owner or admin session. Staff can send a fixed
+completion notice for their assigned completed tasks. Both share a limit of 60 attempts per user per clock hour.
+The employee onboarding function accepts an employeeId and uses the Auth account email.
+
+For installations that used legacy demo accounts, rotate their passwords, revoke their
+sessions and review sign-in and mail-provider logs. Review existing staff membership
+before enabling access. The migration preserves existing users.

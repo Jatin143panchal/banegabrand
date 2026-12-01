@@ -1,5 +1,8 @@
 project_id = "joxgjpkuwwalxhxugejg"
 
+[auth]
+enable_signup = false
+
 [functions.seed-users]
 verify_jwt = false
 

@@ -470,12 +470,6 @@ export interface DispatchEmailResult {
   data?: unknown;
 }
 
-/**
- * Core email dispatcher:
- * 1. Primary: Supabase Edge Function 'send-email' (backed by Resend with verified banegabrand.com domain)
- * 2. Fallback: Local /api/send-email (Vite dev server)
- * Fully protects against "Failed to execute 'json' on 'Response'" errors with safe text-to-json parsing.
- */
 export async function dispatchEmail(payload: {
   to: string;
   subject: string;
@@ -484,76 +478,14 @@ export async function dispatchEmail(payload: {
   fromName?: string;
   fromEmail?: string;
 }): Promise<DispatchEmailResult> {
-  const { to, subject, html, text, fromName, fromEmail } = payload;
-  const recipient = (to || "").trim();
-  if (!recipient) {
-    return { success: false, error: "Recipient email is missing" };
-  }
-
-  const senderName = fromName || "Banega Brand";
-  const senderEmail = fromEmail || "info@banegabrand.com";
-
-  // 1. Primary: Supabase Edge Function (Works in cloud, production, and localhost with Resend)
   try {
     const { data, error } = await supabase.functions.invoke("send-email", {
-      body: {
-        to: recipient,
-        subject,
-        html,
-        text,
-        fromName: senderName,
-        fromEmail: senderEmail,
-      },
+      body: { to: payload.to.trim(), subject: payload.subject, html: payload.html, text: payload.text },
     });
-
-    if (!error && data && (data.success || data.ok)) {
-      console.log(`[EmailService] Delivered via Supabase Edge Function to ${recipient}`, data);
-      return { success: true, provider: "supabase-edge-resend", data };
-    }
-
-    if (error) {
-      console.warn("[EmailService] Supabase edge function returned error:", error.message || error);
-    }
-  } catch (edgeErr: unknown) {
-    console.warn("[EmailService] Supabase edge function invoke error, falling back to local API:", edgeErr);
-  }
-
-  // 2. Fallback: Local Vite dev server API endpoint (/api/send-email) with safe parsing
-  try {
-    const res = await fetch("/api/send-email", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        to: recipient,
-        subject,
-        html,
-        text,
-        fromName: senderName,
-        fromEmail: senderEmail,
-      }),
-    });
-
-    const rawText = await res.text();
-    let data: { success?: boolean; ok?: boolean; error?: string; provider?: string } = {};
-    if (rawText && rawText.trim()) {
-      try {
-        data = JSON.parse(rawText);
-      } catch {
-        data = { error: rawText.length > 200 ? `HTTP ${res.status} response from email API` : rawText };
-      }
-    }
-
-    if (res.ok && (data.success || data.ok)) {
-      console.log(`[EmailService] Delivered via local /api/send-email to ${recipient}`);
-      return { success: true, provider: data.provider || "local-dev-api", data };
-    }
-
-    const errMsg = data.error || (res.status !== 200 ? `HTTP ${res.status}: Mail service returned error` : "Failed to deliver email via Resend");
-    console.warn("[EmailService] API Error:", errMsg);
-    return { success: false, error: errMsg };
-  } catch (apiErr: unknown) {
-    console.error("[EmailService] /api/send-email error:", apiErr);
-    return { success: false, error: errorMessage(apiErr, "Failed to connect to email API") };
+    if (error || !data?.success) return { success: false, error: error?.message || "Email delivery failed." };
+    return { success: true, provider: "supabase-edge", data };
+  } catch (err) {
+    return { success: false, error: errorMessage(err, "Email delivery failed.") };
   }
 }
 
@@ -1044,79 +976,14 @@ export async function notifyTaskCompleted(params: {
   completedByName?: string | null;
 }): Promise<DispatchEmailResult | null> {
   try {
-    const { data: task, error: taskError } = await supabase
-      .from("project_tasks")
-      .select("id, project_id, task_name, description, department, employee_remarks, assigned_to_name, assigned_to_email")
-      .eq("id", params.taskId)
-      .single();
-
-    if (taskError || !task) {
-      console.warn("[notifyTaskCompleted] Could not find task:", params.taskId, taskError);
-      return null;
-    }
-
-    if (!task.project_id) {
-      console.warn("[notifyTaskCompleted] Task has no project_id:", params.taskId);
-      return null;
-    }
-
-    const { data: project, error: projectError } = await supabase
-      .from("projects")
-      .select("id, project_id, name, brand_name, client_email")
-      .eq("id", task.project_id)
-      .single();
-
-    if (projectError || !project) {
-      console.warn("[notifyTaskCompleted] Could not find project:", task.project_id, projectError);
-      return null;
-    }
-
-    const clientEmail = (project.client_email || "").trim();
-    if (!clientEmail) {
-      console.info(`[notifyTaskCompleted] Project "${project.name}" has no client email. Skipping email.`);
-      return null;
-    }
-
-    // Determine remark: explicit remark > latest task_remarks > employee_remarks
-    let remark = (params.explicitRemark || "").trim();
-    if (!remark) {
-      try {
-        const { data: latestRemark } = await supabase
-          .from("task_remarks")
-          .select("remark")
-          .eq("task_id", params.taskId)
-          .order("created_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (latestRemark?.remark) {
-          remark = latestRemark.remark.trim();
-        }
-      } catch (e) {
-        console.warn("[notifyTaskCompleted] Error fetching latest task_remarks:", e);
-      }
-    }
-
-    if (!remark && task.employee_remarks) {
-      remark = task.employee_remarks.trim();
-    }
-
-    const result = await sendTaskCompletedEmailService({
-      to: clientEmail,
-      clientName: project.name || "Valued Client",
-      brandName: project.brand_name || project.name || "Your Brand",
-      projectName: project.name || "Brand Launch",
-      projectId: project.project_id || "BB-PROJECT",
-      taskName: task.task_name,
-      department: task.department,
-      remark: remark || null,
-      completedBy: params.completedByName || task.assigned_to_name || "Banega Brand Team",
+    const { data, error } = await supabase.functions.invoke("send-email", {
+      body: { kind: "task-completed", taskId: params.taskId },
     });
-
-    return result;
-  } catch (err: unknown) {
-    console.error("[notifyTaskCompleted] Error sending task completion email:", err);
-    return { success: false, error: errorMessage(err, String(err)) };
+    return error || !data?.success
+      ? { success: false, error: error?.message || "Completion email was not delivered." }
+      : { success: true, data };
+  } catch (err) {
+    return { success: false, error: errorMessage(err, "Completion email failed.") };
   }
 }
 

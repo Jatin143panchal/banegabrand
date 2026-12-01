@@ -7,9 +7,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 
-type Mode = "login" | "signup" | "forgot" | "reset";
-const titles = { login: "Welcome back", signup: "Create your account", forgot: "Forgot password?", reset: "Set a new password" };
-const actions = { login: "Sign in", signup: "Create account", forgot: "Send reset link", reset: "Save password" };
+type Mode = "login" | "forgot" | "reset";
+const titles = { login: "Welcome back", forgot: "Forgot password?", reset: "Set a new password" };
+const actions = { login: "Sign in", forgot: "Send reset link", reset: "Save password" };
 
 export default function Auth({ recovery = false }: { recovery?: boolean }) {
   const { user, loading } = useAuth();
@@ -17,7 +17,6 @@ export default function Auth({ recovery = false }: { recovery?: boolean }) {
   const [mode, setMode] = useState<Mode>(recovery ? "reset" : "login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [fullName, setFullName] = useState("");
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -43,15 +42,6 @@ export default function Auth({ recovery = false }: { recovery?: boolean }) {
       if (mode === "login") {
         const { error } = await supabase.auth.signInWithPassword(credentials);
         if (error) throw error;
-      } else if (mode === "signup") {
-        const { data, error } = await supabase.auth.signUp({
-          ...credentials, options: { data: { full_name: fullName.trim() }, emailRedirectTo: window.location.origin },
-        });
-        if (error) throw error;
-        if (!data.session) {
-          switchMode("login");
-          setNotice("Check your email to confirm your account, then sign in.");
-        }
       } else if (mode === "forgot") {
         const { error } = await supabase.auth.resetPasswordForEmail(credentials.email, {
           redirectTo: window.location.origin + "/reset-password",
@@ -81,14 +71,12 @@ export default function Auth({ recovery = false }: { recovery?: boolean }) {
           <div>
             <h1 className="text-3xl font-bold tracking-tight">{titles[mode]}</h1>
             <p className="mt-2 text-sm leading-6 text-slate-600">
-              {mode === "login" && <>New to BanegaBrand? <button className={textButton} disabled={busy} onClick={() => switchMode("signup")}>Create an account</button></>}
-              {mode === "signup" && <>Already have an account? <button className={textButton} disabled={busy} onClick={() => switchMode("login")}>Sign in</button></>}
+              {mode === "login" && "Sign in with your staff account."}
               {mode === "forgot" && "Enter your work email to receive a reset link."}
               {mode === "reset" && (expired ? "This link is invalid or has expired." : "Choose a new password for your CRM account.")}
             </p>
             {expired ? <button className={textButton + " mt-4"} onClick={() => switchMode("forgot")}>Request another link</button> :
               <form onSubmit={submit} className="mt-7 space-y-5">
-                {mode === "signup" && <div className="grid gap-2"><Label htmlFor="full-name">Full name</Label><Input id="full-name" autoComplete="name" value={fullName} onChange={e => setFullName(e.target.value)} required /></div>}
                 {mode !== "reset" && <div className="grid gap-2"><Label htmlFor="email">Email address</Label><Input id="email" type="email" autoComplete="email" placeholder="you@company.com" value={email} onChange={e => setEmail(e.target.value)} required /></div>}
                 {mode !== "forgot" && <div className="grid gap-2">
                   <div className="flex items-baseline justify-between gap-2">

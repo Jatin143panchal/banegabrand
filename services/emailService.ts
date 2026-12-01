@@ -466,12 +466,6 @@ export interface DispatchEmailResult {
   data?: unknown;
 }
 
-/**
- * Core email dispatcher:
- * 1. Primary: Supabase Edge Function 'send-email' (backed by Resend with verified banegabrand.com domain)
- * 2. Fallback: Local /api/send-email (Vite dev server)
- * Fully protects against "Failed to execute 'json' on 'Response'" errors with safe text-to-json parsing.
- */
 export async function dispatchEmail(payload: {
   to: string;
   subject: string;
@@ -480,76 +474,14 @@ export async function dispatchEmail(payload: {
   fromName?: string;
   fromEmail?: string;
 }): Promise<DispatchEmailResult> {
-  const { to, subject, html, text, fromName, fromEmail } = payload;
-  const recipient = (to || "").trim();
-  if (!recipient) {
-    return { success: false, error: "Recipient email is missing" };
-  }
-
-  const senderName = fromName || "Banega Brand";
-  const senderEmail = fromEmail || "info@banegabrand.com";
-
-  // 1. Primary: Supabase Edge Function (Works in cloud, production, and localhost with Resend)
   try {
     const { data, error } = await supabase.functions.invoke("send-email", {
-      body: {
-        to: recipient,
-        subject,
-        html,
-        text,
-        fromName: senderName,
-        fromEmail: senderEmail,
-      },
+      body: { to: payload.to.trim(), subject: payload.subject, html: payload.html, text: payload.text },
     });
-
-    if (!error && data && (data.success || data.ok)) {
-      console.log(`[EmailService] Delivered via Supabase Edge Function to ${recipient}`, data);
-      return { success: true, provider: "supabase-edge-resend", data };
-    }
-
-    if (error) {
-      console.warn("[EmailService] Supabase edge function returned error:", error.message || error);
-    }
-  } catch (edgeErr: unknown) {
-    console.warn("[EmailService] Supabase edge function invoke error, falling back to local API:", edgeErr);
-  }
-
-  // 2. Fallback: Local Vite dev server API endpoint (/api/send-email) with safe parsing
-  try {
-    const res = await fetch("/api/send-email", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        to: recipient,
-        subject,
-        html,
-        text,
-        fromName: senderName,
-        fromEmail: senderEmail,
-      }),
-    });
-
-    const rawText = await res.text();
-    let data: { success?: boolean; ok?: boolean; error?: string; provider?: string } = {};
-    if (rawText && rawText.trim()) {
-      try {
-        data = JSON.parse(rawText);
-      } catch {
-        data = { error: rawText.length > 200 ? `HTTP ${res.status} response from email API` : rawText };
-      }
-    }
-
-    if (res.ok && (data.success || data.ok)) {
-      console.log(`[EmailService] Delivered via local /api/send-email to ${recipient}`);
-      return { success: true, provider: data.provider || "local-dev-api", data };
-    }
-
-    const errMsg = data.error || (res.status !== 200 ? `HTTP ${res.status}: Mail service returned error` : "Failed to deliver email via Resend");
-    console.warn("[EmailService] API Error:", errMsg);
-    return { success: false, error: errMsg };
-  } catch (apiErr: unknown) {
-    console.error("[EmailService] /api/send-email error:", apiErr);
-    return { success: false, error: errorMessage(apiErr, "Failed to connect to email API") };
+    if (error || !data?.success) return { success: false, error: error?.message || "Email delivery failed." };
+    return { success: true, provider: "supabase-edge", data };
+  } catch (err) {
+    return { success: false, error: errorMessage(err, "Email delivery failed.") };
   }
 }
 
