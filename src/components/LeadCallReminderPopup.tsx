@@ -86,7 +86,7 @@ export function LeadCallReminderPopup() {
   const [dueReminders, setDueReminders] = useState<DueReminder[]>([]);
   const chimePlayedForKeysRef = useRef<Set<string>>(new Set());
 
-  const fetchUserLeads = useCallback(async () => {
+  const fetchUserLeads = useCallback(async (signal: AbortSignal) => {
     if (!user?.id) {
       setLeads([]);
       return;
@@ -97,9 +97,10 @@ export function LeadCallReminderPopup() {
       .or(`assigned_to.eq.${user.id},and(assigned_to.is.null,user_id.eq.${user.id})`)
       .not("stage", "in", "(converted,lost)")
       .order("created_at", { ascending: false })
-      .limit(300);
+      .limit(300)
+      .abortSignal(signal);
 
-    if (!error && data) {
+    if (!signal.aborted && !error && data) {
       setLeads(data as ReminderLead[]);
     }
   }, [user?.id]);
@@ -107,23 +108,39 @@ export function LeadCallReminderPopup() {
   // Initial fetch + realtime + custom event + 60s fallback poll
   useEffect(() => {
     if (!user?.id) return;
-    fetchUserLeads();
-
-    const handleLocalUpdate = () => {
-      fetchUserLeads();
+    const controller = new AbortController();
+    let running = false;
+    let pending = false;
+    let timer: number | undefined;
+    const refresh = async () => {
+      timer = undefined;
+      if (running || controller.signal.aborted) return;
+      running = true;
+      pending = false;
+      try {
+        await fetchUserLeads(controller.signal);
+      } finally {
+        running = false;
+        if (pending && !controller.signal.aborted) handleLocalUpdate();
+      }
     };
+    const handleLocalUpdate = () => {
+      pending = true;
+      if (!running && timer === undefined) timer = window.setTimeout(refresh, 300);
+    };
+    void refresh();
     window.addEventListener("crm:leads-updated", handleLocalUpdate);
 
     const channel = supabase
       .channel(`lead-call-reminders-${user.id}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "leads" }, () => {
-        fetchUserLeads();
-      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "leads" }, handleLocalUpdate)
       .subscribe();
 
-    const pollId = window.setInterval(fetchUserLeads, 60_000);
+    const pollId = window.setInterval(handleLocalUpdate, 60_000);
 
     return () => {
+      controller.abort();
+      window.clearTimeout(timer);
       window.removeEventListener("crm:leads-updated", handleLocalUpdate);
       window.clearInterval(pollId);
       supabase.removeChannel(channel);

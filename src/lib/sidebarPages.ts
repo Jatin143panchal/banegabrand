@@ -1,9 +1,9 @@
 export const sidebarPages = {
+  "/my-day": () => import("@/pages/MyDay"),
   "/leads": () => import("@/pages/Leads"),
+  "/day-wise-assigned": () => import("@/pages/DayWiseAssigned"),
   "/projects": () => import("@/pages/Projects"),
   "/settings": () => import("@/pages/Settings"),
-  "/admin": () => import("@/pages/AdminDashboard"),
-  "/admin/tasks": () => import("@/pages/TaskAssignment"),
   "/admin/users": () => import("@/pages/AllUsers"),
   "/profile": () => import("@/pages/Profile"),
 };

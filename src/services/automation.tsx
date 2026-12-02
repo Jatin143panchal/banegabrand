@@ -1,16 +1,40 @@
 // services/automation.tsx
 import { supabase } from "@/integrations/supabase/client";
 
+export interface LeadConversionInput {
+  id: string;
+  name: string;
+  company?: string | null;
+  lead_type?: string | null;
+  value?: number | null;
+  assigned_to?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  address?: string | null;
+}
+
 export const automationService = {
   // Auto-create project when lead converts
-  async handleLeadConversion(leadId: string) {
-    const { data: lead } = await supabase
-      .from("leads")
-      .select("*")
-      .eq("id", leadId)
-      .single();
+  async handleLeadConversion(leadId: string, leadSnapshot?: LeadConversionInput) {
+    const { data: existingProject } = await supabase
+      .from("projects")
+      .select("id,project_id,name")
+      .eq("lead_id", leadId)
+      .maybeSingle();
 
-    if (!lead) return;
+    if (existingProject) return existingProject;
+
+    let lead: LeadConversionInput | null = leadSnapshot ?? null;
+    if (!lead) {
+      const { data } = await supabase
+        .from("leads")
+        .select("id,name,company,lead_type,value,assigned_to,phone,email,address")
+        .eq("id", leadId)
+        .maybeSingle();
+      lead = data;
+    }
+
+    if (!lead) return null;
 
     const projectIdCode = `BB-${Date.now().toString().slice(-6)}`;
     const { data: project, error } = await supabase
@@ -23,6 +47,9 @@ export const automationService = {
         project_type: lead.lead_type || null,
         project_value: lead.value || null,
         project_manager: lead.assigned_to || null,
+        client_phone: lead.phone || null,
+        client_email: lead.email || null,
+        client_address: lead.address || null,
       })
       .select()
       .single();

@@ -942,7 +942,7 @@ export type Database = {
           details: string | null
           id: string
           lead_id: string
-          user_id: string
+          user_id: string | null
         }
         Insert: {
           action: string
@@ -950,7 +950,7 @@ export type Database = {
           details?: string | null
           id?: string
           lead_id: string
-          user_id: string
+          user_id?: string | null
         }
         Update: {
           action?: string
@@ -958,7 +958,7 @@ export type Database = {
           details?: string | null
           id?: string
           lead_id?: string
-          user_id?: string
+          user_id?: string | null
         }
         Relationships: []
       }
@@ -966,7 +966,7 @@ export type Database = {
         Row: {
           id: string
           lead_id: string
-          user_id: string
+          user_id: string | null
           comment: string
           call_outcome: string | null
           next_call_date: string | null
@@ -975,7 +975,7 @@ export type Database = {
         Insert: {
           id?: string
           lead_id: string
-          user_id: string
+          user_id?: string | null
           comment: string
           call_outcome?: string | null
           next_call_date?: string | null
@@ -984,7 +984,7 @@ export type Database = {
         Update: {
           id?: string
           lead_id?: string
-          user_id?: string
+          user_id?: string | null
           comment?: string
           call_outcome?: string | null
           next_call_date?: string | null
@@ -1910,6 +1910,10 @@ export type Database = {
           _user_id: string
         }
         Returns: boolean
+      }
+      delete_employee: {
+        Args: { _user_id: string }
+        Returns: undefined
       }
       update_employee: {
         Args: { _user_id: string; _profile: Json; _role?: Database["public"]["Enums"]["app_role"] }

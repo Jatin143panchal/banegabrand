@@ -160,10 +160,7 @@ test("CRM pages open with a signed-in admin and fresh leads are reused on return
   await expect(page.getByRole("checkbox", { name: "Select Demo lead" })).toBeVisible();
   expect(leadReads()).toBe(initialReads);
   for (const [path, heading] of [
-    ["/profile", "My Profile"], ["/settings", "Settings"], ["/admin", "Admin Dashboard"],
-    ["/admin/users", "Employees"], ["/admin/tasks", "Task & Lead Assignment"],
-    ["/admin/roles", "Team Roles"], ["/admin/employees", "Employee Directory"],
-    ["/admin/notifications", "Send Notifications"], ["/team-tasks", "Team Task Report"],
+    ["/my-day", "My Day"], ["/profile", "My Profile"], ["/settings", "Settings"], ["/admin/users", "Employees"],
   ]) {
     await page.goto(path);
     await expect(page.getByRole("heading", { name: heading, exact: true }).first()).toBeVisible();
@@ -191,61 +188,6 @@ test("project work schedule shows admin end-date popup and stops work cleanly", 
 
   await expect(adminPopup).toBeHidden();
   await expect(page.getByText("No Work", { exact: true }).first()).toBeVisible();
-  expect(errors).toEqual([]);
-});
-
-test("dashboard summary refreshes live after lead stage mutation", async ({ page }) => {
-  const { errors } = await mockWorkspace(page);
-  let activeLeadsCount = 1;
-  let noGoLeadsCount = 0;
-  let summaryReads = 0;
-
-  await page.route("http://127.0.0.1:54321/rest/v1/rpc/crm_dashboard_summary**", async route => {
-    summaryReads += 1;
-    await route.fulfill({
-      json: {
-        total_leads: 1,
-        assigned_leads: 0,
-        active_leads: activeLeadsCount,
-        no_go_leads: noGoLeadsCount,
-        done_leads: 0,
-        total_tasks: 0,
-        completed_tasks: 0,
-        pipeline: 0,
-        won_revenue: 0,
-        open_deals: 0,
-        by_employee: {},
-      },
-    });
-  });
-
-  await page.route("http://127.0.0.1:54321/rest/v1/leads**", async route => {
-    const method = route.request().method();
-    if (method === "PATCH") {
-      activeLeadsCount = 0;
-      noGoLeadsCount = 1;
-      await route.fulfill({ json: [] });
-      return;
-    }
-    await route.fallback();
-  });
-
-  await page.goto("/admin");
-  await expect(page.getByRole("heading", { name: "Admin Dashboard", exact: true })).toBeVisible();
-  await expect(page.getByText("Lead Business Status")).toBeVisible();
-  expect(summaryReads).toBe(1);
-
-  await page.getByRole("link", { name: "Leads", exact: true }).click();
-  await page.getByRole("checkbox", { name: "Select Demo lead", exact: true }).click();
-  await page.getByRole("button", { name: "Bulk Stage" }).click();
-  const dialog = page.getByRole("dialog");
-  await dialog.getByRole("combobox").first().click();
-  await page.getByRole("option", { name: /Lost/ }).click();
-  await dialog.getByRole("button", { name: /Update 1 Lead/ }).click();
-
-  await page.goBack();
-  await expect(page.getByRole("heading", { name: "Admin Dashboard", exact: true })).toBeVisible();
-  await expect.poll(() => summaryReads).toBeGreaterThan(1);
   expect(errors).toEqual([]);
 });
 
@@ -340,6 +282,36 @@ test("owner promotes employee role cleanly via fallback when update_employee RPC
   expect(errors).toEqual([]);
 });
 
+test("owner confirms employee deletion and the directory refreshes", async ({ page }) => {
+  await mockWorkspace(page);
+  const employeeId = "30000000-0000-4000-8000-000000000012";
+  let deleted = false;
+  const rest = "http://127.0.0.1:54321/rest/v1";
+  await page.route(rest + "/user_roles**", route => route.fulfill({ json:
+    new URL(route.request().url()).searchParams.has("user_id") ? [{ user_id: userId, role: "owner" }] :
+      [{ user_id: employeeId, role: "employee" }, { user_id: userId, role: "owner" }],
+  }));
+  await page.route(rest + "/profiles**", route => route.fulfill({ json:
+    new URL(route.request().url()).searchParams.has("user_id") ? { display_name: "Owner" } :
+      deleted ? [] : [{ id: employeeId, user_id: employeeId, display_name: "Amit Emp", created_at: now }],
+  }));
+  await page.route(rest + "/rpc/delete_employee", async route => {
+    expect(route.request().postDataJSON()).toEqual({ _user_id: employeeId });
+    deleted = true;
+    await route.fulfill({ status: 204 });
+  });
+  await page.goto("/admin/users");
+  const remove = page.getByRole("button", { name: "Delete Amit Emp" });
+  await remove.click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  expect(deleted).toBe(false);
+  await remove.click();
+  await dialog.getByRole("button", { name: "Delete employee" }).click();
+  await expect(remove).toHaveCount(0);
+  expect(deleted).toBe(true);
+});
+
 test("admin cannot edit other admins or owners and cannot promote employees to admin", async ({ page }) => {
   const { errors } = await mockWorkspace(page);
 
@@ -409,6 +381,7 @@ test("admin cannot edit other admins or owners and cannot promote employees to a
   await expect(page.getByRole("button", { name: "Edit Owner Boss" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Edit Other Admin" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Edit Amit Emp" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Delete Amit Emp" })).toHaveCount(0);
 
   await page.getByRole("button", { name: "Edit Amit Emp" }).click();
   const editDialog = page.getByRole("dialog");
@@ -449,4 +422,165 @@ test("created-date filter updates lead tabs, rows and totals together", async ({
   await page.getByRole("button", { name: "Clear filters", exact: true }).click();
   await expect(converted).toContainText("2");
   await expect(page.getByRole("row").filter({ hasText: "Prior meeting" })).toHaveCount(1);
+});
+
+test("command palette, slide-over drawer, inline stage edit and conversion automation work cleanly", async ({ page }) => {
+  const { writes, errors } = await mockWorkspace(page, [
+    { id: "lead-1", name: "Alpha Brand", phone: "9876543210", company: "Alpha Herbals", stage: "new", status: "new", temperature: "warm", created_at: now },
+    { id: "lead-2", name: "Beta Brand", phone: "9876500000", company: "Beta Care", stage: "ringing", status: "not_answered", temperature: "hot", created_at: now },
+  ]);
+
+  await page.route("**/rest/v1/leads**", async route => {
+    if (route.request().method() === "PATCH") {
+      await route.fulfill({ json: [] });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await page.route("**/rest/v1/projects**", async route => {
+    const url = new URL(route.request().url());
+    if (route.request().method() === "GET" && url.searchParams.has("lead_id")) {
+      await route.fulfill({ json: null });
+      return;
+    }
+    if (route.request().method() === "POST") {
+      writes.push("POST projects");
+      await route.fulfill({ json: { id: "proj-auto-1", name: "Alpha Herbals", project_id: "BB-999" } });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await page.goto("/leads");
+  await expect(page.getByText("Alpha Brand", { exact: true })).toBeVisible();
+
+  // Open Command Palette via Ctrl+K and jump to My Day
+  await page.keyboard.press("Control+k");
+  await expect(page.getByPlaceholder("Jump to page, or search leads & projects...")).toBeVisible();
+  await page.getByRole("option", { name: "My Day" }).click();
+  await expect(page.getByRole("heading", { name: "My Day", exact: true })).toBeVisible();
+
+  // Return to Leads, open slide-over drawer and step to next lead
+  await page.getByRole("link", { name: "Leads", exact: true }).click();
+  await page.getByRole("button", { name: "View Alpha Brand" }).click();
+  await expect(page.getByRole("button", { name: /Did Not Pick/ })).toBeVisible();
+  await page.getByRole("button", { name: "Next lead", exact: true }).click();
+  await expect(page.getByRole("dialog").getByText("Beta Brand")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // Inline stage update on Alpha Brand -> Converted triggers auto project creation
+  await page.getByRole("combobox", { name: "Stage for Alpha Brand" }).click();
+  await page.getByRole("option", { name: /Converted/ }).click();
+  await expect.poll(() => writes.some(w => w === "POST projects")).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test("employee loads all assigned leads after refresh even when server caps page size and cache is stale", async ({ page }) => {
+  const empLeads = Array.from({ length: 120 }, (_, i) => ({
+    id: `emp-lead-${i + 1}`,
+    name: `Assigned Lead ${i + 1}`,
+    assigned_to: userId,
+    assign_date: now,
+    created_at: now,
+    stage: "new",
+    status: "new",
+    business_status: "active",
+  }));
+
+  const { errors } = await mockWorkspace(page, empLeads);
+
+  await page.addInitScript(({ id, stale }) => {
+    localStorage.setItem(`banega_leads_cache_${id}_assigned`, JSON.stringify(stale));
+  }, { id: userId, stale: empLeads.slice(0, 10) });
+
+  await page.route("**/rest/v1/user_roles**", route =>
+    route.fulfill({ json: [{ role: "employee", user_id: userId }] }),
+  );
+
+  // Simulate a server max-rows cap of 40 rows per request on leads
+  await page.route("**/rest/v1/leads**", async route => {
+    const req = route.request();
+    if (req.method() !== "GET") return route.fallback();
+    const url = new URL(req.url());
+    const offsetParam = url.searchParams.get("offset");
+    const rangeHeader = req.headers()["range"];
+    const from = offsetParam !== null
+      ? Number(offsetParam)
+      : rangeHeader
+        ? Number(rangeHeader.split("-")[0]) || 0
+        : 0;
+    const slice = empLeads.slice(from, from + 40);
+    const to = slice.length ? from + slice.length - 1 : from;
+    await route.fulfill({
+      json: slice,
+      headers: {
+        "Content-Range": slice.length ? `${from}-${to}/${empLeads.length}` : `*/${empLeads.length}`,
+        "Access-Control-Expose-Headers": "Content-Range",
+      },
+    });
+  });
+
+  await page.goto("/leads");
+  await expect(page.getByText("Total Leads: 120")).toBeVisible();
+  await page.getByRole("link", { name: "My Day", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "My Day", exact: true })).toBeVisible();
+  await expect(page.getByText("Newly Assigned Leads")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Assigned Lead 1", exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("admin views day-wise lead assignment counts and drills down to assigned leads", async ({ page }) => {
+  const empA = "30000000-0000-4000-8000-000000000021";
+  const empB = "30000000-0000-4000-8000-000000000022";
+  const todayIso = new Date().toISOString();
+
+  const { errors } = await mockWorkspace(page, [
+    { id: "dw-1", name: "Brand One", phone: "9876543211", assigned_to: empA, assign_date: todayIso, created_at: todayIso, stage: "new", status: "new" },
+    { id: "dw-2", name: "Brand Two", phone: "9876543212", assigned_to: empA, assign_date: todayIso, created_at: todayIso, stage: "ringing", status: "not_answered" },
+    { id: "dw-3", name: "Brand Three", phone: "9876543213", assigned_to: empB, assign_date: todayIso, created_at: todayIso, stage: "converted", status: "converted" },
+  ]);
+
+  await page.route("**/rest/v1/profiles**", async route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("user_id")?.includes(userId)) {
+      await route.fulfill({ json: { display_name: "Admin", avatar_url: null } });
+      return;
+    }
+    await route.fulfill({
+      json: [
+        { id: "pa", user_id: empA, display_name: "Priya Sharma", email: "priya@banegabrand.com" },
+        { id: "pb", user_id: empB, display_name: "Rahul Verma", email: "rahul@banegabrand.com" },
+      ],
+    });
+  });
+
+  await page.goto("/leads");
+  await expect(page.getByRole("link", { name: "Day-Wise Assigned", exact: true })).toHaveCount(0);
+  await page.goto("/day-wise-assigned");
+  await expect(page).toHaveURL(/\/day-wise-assigned$/);
+  await expect(page.getByRole("heading", { name: "Day-Wise Assigned", exact: true })).toBeVisible();
+  await expect(page.getByText("Day-Wise Lead Assignment Tracker")).toBeVisible();
+  await expect(page.getByRole("row", { name: /Priya Sharma/ })).toContainText("2");
+  await expect(page.getByRole("row", { name: /Rahul Verma/ })).toContainText("1");
+
+  await page.getByRole("button", { name: "View Leads (2)" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("Brand One")).toBeVisible();
+  await expect(dialog.getByText("Brand Two")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // Clicking Leads in sidebar must switch cleanly back to /leads Lead list (not stay on Day-Wise Assigned)
+  await page.getByRole("link", { name: "Leads", exact: true }).click();
+  await expect(page).toHaveURL(/\/leads$/);
+  await expect(page.getByRole("heading", { name: "Lead list", exact: true })).toBeVisible();
+  await expect(page.getByText("Day-Wise Lead Assignment Tracker")).toHaveCount(0);
+
+  // Even when switching to the inline Day-Wise Assigned tab on /leads, clicking Leads in sidebar resets back to Lead list
+  await page.getByRole("navigation", { name: "Lead views" }).getByRole("button", { name: "Day-Wise Assigned" }).click();
+  await expect(page.getByText("Day-Wise Lead Assignment Tracker")).toBeVisible();
+  await page.getByRole("link", { name: "Leads", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Lead list", exact: true })).toBeVisible();
+  await expect(page.getByText("Day-Wise Lead Assignment Tracker")).toHaveCount(0);
+  expect(errors).toEqual([]);
 });

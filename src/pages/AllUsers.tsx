@@ -10,6 +10,7 @@ import {
 import { updateEmployeePassword, validateOptionalPassword } from "@/lib/employeePassword";
 import { fetchAssignedLeadTotalsWithFallback, updateEmployeeWithFallback } from "@/lib/supabaseFallbacks";
 import { AddEmployee } from "@/components/AddEmployee";
+import { useConfirm } from "@/components/ConfirmDialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/contexts/AuthContext";
 import { useEffect, useMemo, useState } from "react";
@@ -27,7 +28,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "sonner";
-import { Eye, EyeOff, Loader2, Pencil, Search, Users, Bell } from "lucide-react";
+import { Eye, EyeOff, Loader2, Pencil, Search, Users, Bell, Trash2 } from "lucide-react";
 
 const STATUSES = ["active", "inactive", "on_leave"];
 
@@ -75,6 +76,8 @@ export default function AllUsers() {
   const { data: callerRoles = [] } = useUserRoles();
   const editableRoles = getAssignableRolesForCaller(callerRoles);
   const qc = useQueryClient();
+  const confirm = useConfirm();
+  const [deleting, setDeleting] = useState(false);
   const { user } = useAuth();
   const [page, setPage] = useState(0);
   const [directory, setDirectory] = useState("all");
@@ -173,6 +176,33 @@ export default function AllUsers() {
   const refresh = () => {
     for (const key of ["employee-directory", "employee-directory-stats", "user_roles", "all_profiles", "all_user_roles"]) {
       void qc.invalidateQueries({ queryKey: [key] });
+    }
+  };
+  const canDelete = (id: string) => {
+    const targetRoles = rolesByUserMap.get(id);
+    return isOwner && id !== user?.id && !!targetRoles?.length &&
+      targetRoles.every(role => ["employee", "user", "telecaller"].includes(role));
+  };
+  const deleteEmployee = async (p: Profile) => {
+    if (deleting || !canDelete(p.user_id)) return;
+    const confirmed = await confirm({
+      title: `Delete ${p.display_name || p.email || "employee"}?`,
+      description: "This permanently removes their login and profile. Their assigned leads become unassigned. The CRM transfers their leads, contacts, deals and activities to you and keeps lead history.",
+      confirmLabel: "Delete employee",
+      destructive: true,
+    });
+    if (!confirmed) return;
+    setDeleting(true);
+    try {
+      const { error } = await supabase.rpc("delete_employee", { _user_id: p.user_id });
+      if (error) throw new Error(error.message);
+      refresh();
+      qc.removeQueries({ queryKey: ["leads-last-full-sync"] });
+      toast.success("Employee deleted");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not delete employee");
+    } finally {
+      setDeleting(false);
     }
   };
   const openEdit = (p: Profile) => {
@@ -420,6 +450,12 @@ export default function AllUsers() {
                           </Button>
                         );
                       })()}
+                      {canDelete(p.user_id) && (
+                        <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" title="Delete employee"
+                          disabled={deleting} onClick={() => void deleteEmployee(p)} aria-label={`Delete ${p.display_name || p.email || "employee"}`}>
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      )}
                       <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => { setSelected(p); setNotifOpen(true); }} aria-label={`Notify ${p.display_name || p.email || "user"}`}>
                         <Bell className="h-4 w-4" />
                       </Button>

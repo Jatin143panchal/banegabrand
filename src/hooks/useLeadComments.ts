@@ -9,7 +9,7 @@ import { parseCallTimeFromText, upsertCallTimeInRemark } from "@/lib/callSchedul
 export interface LeadComment {
   id: string;
   lead_id: string;
-  user_id: string;
+  user_id: string | null;
   comment: string;
   call_outcome: string | null;
   next_call_date: string | null;

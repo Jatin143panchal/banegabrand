@@ -9,7 +9,7 @@ import { formatDistanceToNow } from "date-fns";
 interface ActivityLog {
   id: string;
   leads: { name: string } | null;
-  user_id: string;
+  user_id: string | null;
   action: string;
   details: string | null;
   created_at: string;
@@ -42,8 +42,10 @@ export default function LeadActivityFeed() {
   });
 
 
-  const nameOf = (uid: string) =>
-    (profiles as { user_id: string; display_name: string | null }[]).find((p) => p.user_id === uid)?.display_name || "Unknown";
+  const nameOf = (uid: string | null) => {
+    if (!uid) return "Deleted employee";
+    return (profiles as { user_id: string; display_name: string | null }[]).find((p) => p.user_id === uid)?.display_name || "Unknown";
+  };
 
   if (isLoading) {
     return (

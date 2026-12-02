@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { crmToday } from "@/lib/followups";
 import {
@@ -20,6 +20,7 @@ type Props = {
 };
 
 export function LeadAssignmentReview({ request, profiles, showCounts, onClose, onSaved }: Props) {
+  const queryClient = useQueryClient();
   const [day, setDay] = useState(crmToday);
   const counts = useQuery({
     queryKey: ["employee-followup-counts", day],
@@ -43,6 +44,14 @@ export function LeadAssignmentReview({ request, profiles, showCounts, onClose, o
     onError: (error: Error) => { toast.error(error.message); void counts.refetch(); },
     onSuccess: ({ action, changed }) => {
       toast.success(action === "call" ? "Follow-up instruction sent" : changed ? `${changed} lead(s) assigned. Employee notified.` : "These leads are already assigned to this employee");
+      if (action === "assign") {
+        queryClient.removeQueries({ queryKey: ["leads-last-full-sync"] });
+        void queryClient.invalidateQueries({ queryKey: ["global_leads_cache"] });
+        void queryClient.invalidateQueries({ queryKey: ["employee-directory"] });
+        void queryClient.invalidateQueries({ queryKey: ["admin", "dashboard-summary"] });
+        void queryClient.invalidateQueries({ queryKey: ["admin", "leads"] });
+        void queryClient.invalidateQueries({ queryKey: ["my-day"] });
+      }
       onSaved(action === "assign");
       onClose();
       void counts.refetch();

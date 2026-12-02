@@ -34,7 +34,8 @@ export default function LeadCommentsPanel({ leadId, leadStage, dueDate, isAssign
   const loggingDueCall = !!dueDate && isAssignee && !noteOnly;
   const [disposition, setDisposition] = useState("complete");
 
-  const getProfileName = (userId: string) => {
+  const getProfileName = (userId: string | null) => {
+    if (!userId) return "Deleted employee";
     const p = (profiles as { user_id: string; display_name: string | null }[]).find((p) => p.user_id === userId);
     return p?.display_name || "Unknown";
   };

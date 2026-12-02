@@ -11,11 +11,12 @@ import { HelpGuideDialog } from "@/components/HelpGuideDialog";
 import { NotificationsBell } from "@/components/NotificationsBell";
 import { ProjectScheduleAlert } from "@/components/ProjectScheduleAlert";
 import { LeadCallReminderPopup } from "@/components/LeadCallReminderPopup";
-import { ChevronRight, LogOut } from "lucide-react";
+import { GlobalCommandPalette } from "@/components/GlobalCommandPalette";
+import { ChevronRight, LogOut, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useAuth } from "@/contexts/AuthContext";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Link, useLocation } from "react-router-dom";
 
@@ -45,18 +46,15 @@ export function CrmLayout({ children, roles }: CrmLayoutProps) {
   }, [userId, queryClient]);
 
   const { pathname } = useLocation();
+  const [commandOpen, setCommandOpen] = useState(false);
   const titles: Record<string, string> = {
+    "my-day": "My Day",
     leads: "Leads",
+    "day-wise-assigned": "Day-Wise Assigned",
     projects: "Projects",
     profile: "My profile",
     settings: "Settings",
-    "team-tasks": "Team tasks",
-    admin: "Admin dashboard",
     users: "Employees",
-    tasks: "Assign tasks",
-    roles: "Team roles",
-    notifications: "Send notifications",
-    employees: "Employee directory",
   };
   const parts = pathname.split("/").filter(Boolean);
   const module = (parts[0] === "admin" && parts[1] ? parts[1] : parts[0]) || "Workspace";
@@ -82,6 +80,28 @@ export function CrmLayout({ children, roles }: CrmLayoutProps) {
               <div className="flex items-center gap-2 text-sm"><span className="hidden sm:inline text-muted-foreground">Workspace</span><ChevronRight className="hidden sm:block h-3 w-3 text-muted-foreground" /><span className="font-semibold">{title}</span></div>
             </div>
             <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                className="hidden sm:inline-flex h-8 gap-2 text-xs text-muted-foreground"
+                onClick={() => setCommandOpen(true)}
+                aria-label="Quick search"
+              >
+                <Search className="h-3.5 w-3.5" />
+                <span>Quick Jump</span>
+                <kbd className="pointer-events-none rounded border bg-muted px-1.5 py-0.5 text-[10px] font-medium">
+                  Ctrl+K
+                </kbd>
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="sm:hidden"
+                onClick={() => setCommandOpen(true)}
+                aria-label="Quick search"
+              >
+                <Search className="h-4 w-4" />
+              </Button>
               <HelpGuideDialog />
               {!roles.includes("telecaller") && <>
               <NotificationsBell />
@@ -102,6 +122,7 @@ export function CrmLayout({ children, roles }: CrmLayoutProps) {
         </div>
       </div>
       <LeadCallReminderPopup />
+      <GlobalCommandPalette roles={roles} open={commandOpen} onOpenChange={setCommandOpen} />
     </SidebarProvider>
       </ConfirmDialogProvider>
     </TooltipProvider>

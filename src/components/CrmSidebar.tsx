@@ -1,30 +1,39 @@
 import { preloadSidebarPage } from "@/lib/sidebarPages";
-import { BriefcaseBusiness, LayoutGrid, UserCircle, Users } from "lucide-react";
+import {
+  BriefcaseBusiness,
+  CalendarCheck2,
+  LayoutGrid,
+  Settings,
+  UserCircle,
+  Users,
+} from "lucide-react";
 import { useLocation } from "react-router-dom";
-import { canOpenCrmPage } from "@/lib/roles";
+import { canOpenCrmPage, isAdminOrOwnerRole } from "@/lib/roles";
 import { NavLink } from "@/components/NavLink";
 import { Sidebar, SidebarContent, SidebarGroup, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarHeader, SidebarFooter, useSidebar } from "@/components/ui/sidebar";
 
 const groups = [
   {
     label: "Workspace", links: [
+      { title: "My Day", url: "/my-day", icon: CalendarCheck2 },
       { title: "Leads", url: "/leads", icon: LayoutGrid },
       { title: "Projects", url: "/projects", icon: BriefcaseBusiness },
     ]
   },
 ];
 const management = [
-  { title: "Create Employee", url: "/admin/users", icon: Users },
+  { title: "Employees", url: "/admin/users", icon: Users },
 ];
 const account = [
   { title: "My profile", url: "/profile", icon: UserCircle },
+  { title: "Settings", url: "/settings", icon: Settings },
 ];
 
 export function CrmSidebar({ roles }: { roles: readonly string[] }) {
   const { state, isMobile, setOpenMobile } = useSidebar();
   const { pathname, search } = useLocation();
   const collapsed = !isMobile && state === "collapsed";
-  const admin = roles.includes("admin") || roles.includes("owner");
+  const admin = isAdminOrOwnerRole(roles);
   const sections = [
     ...groups,
     ...(admin ? [{ label: "Management", links: management }] : []),
@@ -41,7 +50,15 @@ export function CrmSidebar({ roles }: { roles: readonly string[] }) {
   };
   const menu = (links: typeof account) => <SidebarMenu>{links.map(({ url, title, icon: Icon }) => (
     <SidebarMenuItem key={url}><SidebarMenuButton asChild tooltip={title} isActive={isLinkActive(url)}>
-      <NavLink onPointerEnter={() => preloadSidebarPage(url.split("?")[0])} onFocus={() => preloadSidebarPage(url.split("?")[0])} to={url} end={url !== "/projects"} aria-label={title} onClick={() => { if (isMobile) setOpenMobile(false); }}>
+      <NavLink
+        onPointerEnter={() => preloadSidebarPage(url.split("?")[0])}
+        onFocus={() => preloadSidebarPage(url.split("?")[0])}
+        to={url}
+        state={url === "/leads" ? { resetLeadView: Date.now() } : undefined}
+        end={url !== "/projects"}
+        aria-label={title}
+        onClick={() => { if (isMobile) setOpenMobile(false); }}
+      >
         <Icon />{!collapsed && <span>{title}</span>}
       </NavLink>
     </SidebarMenuButton></SidebarMenuItem>

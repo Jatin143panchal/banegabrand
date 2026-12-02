@@ -5,7 +5,8 @@ export type LeadSection =
   | "converted"
   | "lost"
   | "deleted"
-  | "overview";
+  | "overview"
+  | "assigned_report";
 
 export interface LeadViewCandidate {
   stage?: string | null;
