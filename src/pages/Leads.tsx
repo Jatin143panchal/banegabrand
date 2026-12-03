@@ -1523,6 +1523,9 @@ export default function Leads() {
         const jsonData = XLSX.utils.sheet_to_json<Record<string, string | number>>(sheet);
         const mapped = jsonData.map(cells => {
           const row = Object.fromEntries(Object.entries(cells).map(([key, value]) => [key, String(value ?? "").trim()]));
+          const address = row.Address || row.address || "";
+          const city = row.City || row.city || "";
+          const includesCity = address.split(/[,\n]/).some(part => part.trim().toLowerCase() === city.toLowerCase());
           return {
             name:       row.Name || row.name || row["Full Name"] || row["Lead Name"] || "",
             email:      row.Email || row.email || row["Email Address"] || "",
@@ -1531,7 +1534,7 @@ export default function Leads() {
             source:     row.Source || row.source || row["Lead Source"] || "Excel Import",
             value:      Number(row.Value || row.value || row["Deal Value"] || 0),
             lead_type:  row["Lead Type"] || row["Lead type"] || row.lead_type || "",
-            address:    row.Address || row.address || "",
+            address:    [address, includesCity ? "" : city].filter(Boolean).join(", "),
             cx_comment: row["CX Comment"] || row.cx_comment || row.Comment || "",
             budget:     row.Budget || row.budget || "",
             stage:      "new",
@@ -2093,7 +2096,7 @@ export default function Leads() {
                     <div className="max-h-60 overflow-auto rounded border">
                       <Table>
                         <TableHeader>
-                          <TableRow><TableHead>Name</TableHead><TableHead>Email</TableHead><TableHead>Phone</TableHead>{detailed && <TableHead>Company</TableHead>}<TableHead>Temperature</TableHead></TableRow>
+                          <TableRow><TableHead>Name</TableHead><TableHead>Email</TableHead><TableHead>Phone</TableHead><TableHead>Company</TableHead><TableHead>City / Address</TableHead><TableHead>Temperature</TableHead></TableRow>
                         </TableHeader>
                         <TableBody>
                           {uploadPreview.slice(0, 10).map((r, i) => (
@@ -2102,6 +2105,7 @@ export default function Leads() {
                               <TableCell className="text-sm">{r.email}</TableCell>
                               <TableCell className="text-sm">{r.phone}</TableCell>
                               <TableCell className="text-sm">{r.company}</TableCell>
+                              <TableCell className="text-sm">{r.address || "-"}</TableCell>
                               <TableCell className="text-sm">{r.temperature || "Warm"}</TableCell>
                             </TableRow>
                           ))}
@@ -2168,7 +2172,7 @@ export default function Leads() {
                   { label: "Email *",   key: "email"   },
                   { label: "Number",    key: "phone"   },
                   { label: "Company",   key: "company" },
-                  { label: "Address",   key: "address" },
+                  { label: "City / Address",   key: "address" },
                   { label: "Value (₹)", key: "value"   },
                 ].map(f => (
                   <div key={f.key} className="grid gap-2">
@@ -2827,7 +2831,9 @@ export default function Leads() {
                       return (
                         <TableRow key={lead.id}>
                           <TableCell><Checkbox aria-label={`Select ${lead.name}`} checked={selectedIds.has(lead.id)} onCheckedChange={() => toggleSelect(lead.id)} /></TableCell>
-                          <TableCell><div className="flex items-center gap-1.5"><Button variant="ghost" size="icon" className="h-7 w-7 shrink-0" onClick={() => openLeadDetail(lead)} title="View Details" aria-label={`View ${lead.name}`}><Eye className="h-3.5 w-3.5" /></Button><button className="lead-contact" onClick={() => openLeadDetail(lead)}><span className="lead-initials" aria-hidden="true">{getInitials(lead.name)}</span><span><strong>{lead.name}</strong>{lead.company && <small>{lead.company}</small>}</span></button></div></TableCell>
+                          <TableCell><div className="flex items-center gap-1.5"><Button variant="ghost" size="icon" className="h-7 w-7 shrink-0" onClick={() => openLeadDetail(lead)} title="View Details" aria-label={`View ${lead.name}`}><Eye className="h-3.5 w-3.5" /></Button><button className="lead-contact" onClick={() => openLeadDetail(lead)}><span className="lead-initials" aria-hidden="true">{getInitials(lead.name)}</span><span><strong>{lead.name}</strong>{lead.company && <small>{lead.company}</small>}
+                            {lead.address && <small className="max-w-64 truncate" title={lead.address}>{lead.address}</small>}
+                          </span></button></div></TableCell>
                           {detailed && <TableCell className="text-sm text-foreground">{lead.company || "-"}</TableCell>}
                           <TableCell>{lead.phone ? <a href={`tel:${lead.phone}`} onClick={() => logActivity(lead.id, "called", lead.phone || undefined)} className="text-sm text-primary hover:underline">{lead.phone}</a> : <span className="text-sm text-muted-foreground">-</span>}</TableCell>
                           {detailed && <TableCell className="hidden lg:table-cell">{lead.email ? <a href={`mailto:${lead.email}`} className="text-xs text-muted-foreground hover:underline">{lead.email}</a> : <span className="text-xs text-muted-foreground">-</span>}</TableCell>}
@@ -3031,7 +3037,7 @@ export default function Leads() {
           <DialogHeader><DialogTitle>Edit Lead</DialogTitle></DialogHeader>
           {editLead && (
             <div className="grid gap-4 py-4 sm:grid-cols-2">
-              {[{ label: "Name", key: "name" }, { label: "Email", key: "email" }, { label: "Number", key: "phone" }, { label: "Company", key: "company" }, { label: "Address", key: "address" }].map(f => (<div key={f.key} className="grid gap-2"><Label>{f.label}</Label><Input value={editLead[f.key as "name" | "email" | "phone" | "company" | "address"] || ""} onChange={e => setEditLead({ ...editLead, [f.key]: e.target.value } as DbLead)} /></div>))}
+              {[{ label: "Name", key: "name" }, { label: "Email", key: "email" }, { label: "Number", key: "phone" }, { label: "Company", key: "company" }, { label: "City / Address", key: "address" }].map(f => (<div key={f.key} className="grid gap-2"><Label>{f.label}</Label><Input value={editLead[f.key as "name" | "email" | "phone" | "company" | "address"] || ""} onChange={e => setEditLead({ ...editLead, [f.key]: e.target.value } as DbLead)} /></div>))}
               <div className="grid gap-2"><Label>Value (₹)</Label><Input type="number" value={editLead.value || 0} onChange={e => setEditLead({ ...editLead, value: Number(e.target.value) })} /></div>
               <div className="grid gap-2"><Label>Lead Type</Label><Select value={editLead.lead_type || ""} onValueChange={v => setEditLead({ ...editLead, lead_type: v })}><SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger><SelectContent>{LEAD_TYPES.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent></Select></div>
               <div className="grid gap-2"><Label>Budget</Label><Select value={editLead.budget || ""} onValueChange={v => setEditLead({ ...editLead, budget: v })}><SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger><SelectContent>{BUDGETS.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent></Select></div>

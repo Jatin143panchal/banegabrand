@@ -483,6 +483,10 @@ export function LeadDetailDrawer({
                 <p className="font-medium text-xs break-all">{lead.email || "-"}</p>
               </div>
               <div>
+                <p className="text-muted-foreground text-xs">City / Address</p>
+                <p className="font-medium text-xs whitespace-pre-line break-words">{lead.address || "-"}</p>
+              </div>
+              <div>
                 <p className="text-muted-foreground text-xs">Lead Type / Budget</p>
                 <p className="font-medium text-xs">
                   {lead.lead_type || "-"} · {lead.budget || "-"}

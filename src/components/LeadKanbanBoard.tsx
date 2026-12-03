@@ -118,6 +118,9 @@ export function LeadKanbanBoard({
                           className="text-left min-w-0 flex-1"
                         >
                           <p className="text-xs font-semibold truncate hover:underline">{lead.name}</p>
+                          {lead.address && (
+                            <p className="text-[11px] text-muted-foreground truncate" title={lead.address}>{lead.address}</p>
+                          )}
                           {lead.company && (
                             <p className="text-[11px] text-muted-foreground truncate">{lead.company}</p>
                           )}
