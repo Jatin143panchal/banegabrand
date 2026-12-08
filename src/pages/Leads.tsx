@@ -1149,7 +1149,6 @@ export default function Leads() {
       if (!user?.id) throw new Error("Sign in to add a lead.");
       const assign_date = new Date().toISOString();
 
-      await checkLeadRecipient(user.id);
       const payload = {
         user_id: user.id,
         name: form.name, 
