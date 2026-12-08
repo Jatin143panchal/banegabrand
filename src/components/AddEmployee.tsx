@@ -1,4 +1,6 @@
 import { assignableRoles, employeeDepartments } from "@/lib/roles";
+import { DepartmentMultiSelect } from "@/components/DepartmentMultiSelect";
+import { parseDepartments } from "@/lib/adminDashboard";
 import { useState, type FormEvent } from "react";
 import { FunctionsHttpError } from "@supabase/supabase-js";
 import { Eye, EyeOff, UserPlus } from "lucide-react";
@@ -16,12 +18,14 @@ export function AddEmployee({ onCreated, canAssignAdminRole = false }: { onCreat
   const [saving, setSaving] = useState(false);
   const [role, setRole] = useState("employee");
   const [department, setDepartment] = useState("");
+  const [extraDepartments, setExtraDepartments] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [message, setMessage] = useState("");
   function toggle(next: boolean) {
     if (saving) return;
     setRole("employee");
     setDepartment("");
+    setExtraDepartments("");
     setShowPassword(false);
     setMessage("");
     setOpen(next);
@@ -30,7 +34,9 @@ export function AddEmployee({ onCreated, canAssignAdminRole = false }: { onCreat
     event.preventDefault();
     if (saving) return;
     const fields = new FormData(event.currentTarget);
-    const trimmedDepartment = department.trim();
+    const mergedDepartments = parseDepartments(
+      [department, extraDepartments].filter(Boolean).join(", "),
+    ).join(", ");
     setSaving(true);
     setMessage("");
     try {
@@ -40,7 +46,7 @@ export function AddEmployee({ onCreated, canAssignAdminRole = false }: { onCreat
           email: fields.get("email"),
           password: fields.get("password"),
           role,
-          ...(trimmedDepartment ? { department: trimmedDepartment } : {}),
+          ...(mergedDepartments ? { department: mergedDepartments } : {}),
         },
       });
       if (error) {
@@ -53,8 +59,8 @@ export function AddEmployee({ onCreated, canAssignAdminRole = false }: { onCreat
         }
         throw new Error(details?.error || error.message);
       }
-      if (trimmedDepartment && data?.id) {
-        await supabase.from("profiles").update({ department: trimmedDepartment }).eq("user_id", data.id);
+      if (mergedDepartments && data?.id) {
+        await supabase.from("profiles").update({ department: mergedDepartments }).eq("user_id", data.id);
       }
       setOpen(false);
       onCreated();
@@ -90,6 +96,14 @@ export function AddEmployee({ onCreated, canAssignAdminRole = false }: { onCreat
           <SelectTrigger id="employee-department"><SelectValue placeholder="Select department" /></SelectTrigger>
           <SelectContent>{employeeDepartments.map(value => <SelectItem key={value} value={value}>{value}</SelectItem>)}</SelectContent>
         </Select></div>
+        <div className="grid gap-1">
+          <Label className="text-xs text-muted-foreground">Additional Departments (optional)</Label>
+          <DepartmentMultiSelect
+            value={extraDepartments}
+            onChange={setExtraDepartments}
+            excludeDepartments={department ? [department] : []}
+          />
+        </div>
         {message && <p role="alert" className="text-sm text-destructive">{message}</p>}
         <DialogFooter><Button type="button" variant="outline" disabled={saving} onClick={() => toggle(false)}>Cancel</Button><Button disabled={saving}>{saving ? "Creating..." : "Create account"}</Button></DialogFooter>
       </form>

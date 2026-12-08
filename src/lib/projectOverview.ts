@@ -4,6 +4,11 @@ import type { Project, ProjectNote } from "@/lib/projectTasks";
 export const PROJECT_OVERVIEW_NOTE_TYPE = "project_overview";
 export const PROJECT_OVERVIEW_NOTE_TITLE = "Project Overview Sheet";
 
+export interface ProjectCustomLink {
+  label: string;
+  value: string;
+}
+
 export interface ProjectOverviewMeta {
   sales_person: string;
   gst_no: string;
@@ -14,6 +19,14 @@ export interface ProjectOverviewMeta {
   social_media_status: string;
   social_media_calendar_link: string;
   drive_link: string;
+  website_link?: string;
+  instagram_id?: string;
+  instagram_password?: string;
+  social_link_1_label?: string;
+  social_link_1_url?: string;
+  social_link_2_label?: string;
+  social_link_2_url?: string;
+  custom_links?: ProjectCustomLink[];
   hidden_stages?: string[];
 }
 
@@ -27,6 +40,14 @@ export const EMPTY_PROJECT_OVERVIEW_META: ProjectOverviewMeta = {
   social_media_status: "Not activated yet",
   social_media_calendar_link: "",
   drive_link: "",
+  website_link: "",
+  instagram_id: "",
+  instagram_password: "",
+  social_link_1_label: "",
+  social_link_1_url: "",
+  social_link_2_label: "",
+  social_link_2_url: "",
+  custom_links: [],
   hidden_stages: [],
 };
 

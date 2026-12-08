@@ -1,15 +1,21 @@
 import { Navigate } from "react-router-dom";
-import { useHasRole, AppRole } from "@/hooks/useAdmin";
+import { useHasRole, useUserRoles, AppRole } from "@/hooks/useAdmin";
+import { isOwnerRole } from "@/lib/roles";
 import { Loader2 } from "lucide-react";
 
 interface RoleGuardProps {
   allowed: AppRole[];
+  ownerOnly?: boolean;
   children: React.ReactNode;
   fallback?: string;
 }
 
-export function RoleGuard({ allowed, children, fallback = "/" }: RoleGuardProps) {
-  const { data: hasAccess = false, isLoading } = useHasRole(...allowed);
+export function RoleGuard({ allowed, ownerOnly = false, children, fallback = "/" }: RoleGuardProps) {
+  const { data: hasRoleAccess = false, isLoading: roleLoading } = useHasRole(...allowed);
+  const { data: rawRoles = [], isLoading: rawLoading } = useUserRoles();
+
+  const isLoading = ownerOnly ? rawLoading : roleLoading;
+  const hasAccess = ownerOnly ? isOwnerRole(rawRoles) : hasRoleAccess;
 
   if (isLoading) {
     return (

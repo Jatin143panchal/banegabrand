@@ -3,7 +3,7 @@ import { canOpenCrmPage } from "@/lib/roles";
 import { useUserRoles } from "@/hooks/useAdmin";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Route, Routes, Navigate, useLocation } from "react-router-dom";
-import { lazy, Suspense, useEffect, useMemo } from "react";
+import { Component, lazy, Suspense, useEffect, useMemo, type ReactNode } from "react";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { RoleGuard } from "@/components/RoleGuard";
 
@@ -16,6 +16,7 @@ const Settings = lazy(sidebarPages["/settings"]);
 const Profile = lazy(sidebarPages["/profile"]);
 const Auth = lazy(() => import("./pages/Auth"));
 const NotFound = lazy(() => import("./pages/NotFound"));
+const AdminDashboard = lazy(sidebarPages["/admin/dashboard"]);
 const AllUsers = lazy(sidebarPages["/admin/users"]);
 const Projects = lazy(sidebarPages["/projects"]);
 
@@ -42,6 +43,40 @@ function createWorkspaceClient() {
 }
 
 const adminRoles = ["admin"] as const;
+
+class WorkspaceErrorBoundary extends Component<
+  { children: ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-background p-6">
+          <div className="max-w-md w-full rounded-xl border bg-card p-6 space-y-3 text-center">
+            <h2 className="text-lg font-semibold">Something went wrong</h2>
+            <p className="text-sm text-muted-foreground break-words">
+              {this.state.error.message || "An unexpected error occurred."}
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
+            >
+              Reload Page
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function ProtectedRoutes() {
   const { user, loading } = useAuth();
@@ -82,6 +117,8 @@ function ProtectedRoutes() {
           <Route path="/profile" element={<Profile />} />
           <Route path="/my-tasks" element={<Navigate to="/my-day" replace />} />
           <Route path="/settings" element={<Settings />} />
+          <Route path="/admin" element={<RoleGuard allowed={[...adminRoles]}><AdminDashboard /></RoleGuard>} />
+          <Route path="/admin/dashboard" element={<RoleGuard allowed={[...adminRoles]}><AdminDashboard /></RoleGuard>} />
           <Route path="/admin/users" element={<RoleGuard allowed={[...adminRoles]}><AllUsers /></RoleGuard>} />
           <Route path="*" element={<NotFound />} />
         </Routes>
@@ -114,9 +151,11 @@ function WorkspaceRoutes() {
 }
 
 const App = () => (
-  <BrowserRouter future={{ v7_startTransition: true }}>
-    <AuthProvider><WorkspaceRoutes /></AuthProvider>
-  </BrowserRouter>
+  <WorkspaceErrorBoundary>
+    <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <AuthProvider><WorkspaceRoutes /></AuthProvider>
+    </BrowserRouter>
+  </WorkspaceErrorBoundary>
 );
 
 export default App;

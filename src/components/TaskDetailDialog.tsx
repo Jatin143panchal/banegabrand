@@ -11,29 +11,22 @@ import { Separator } from "@/components/ui/separator";
 import { toast } from "sonner";
 import { format, isBefore, startOfDay, differenceInDays } from "date-fns";
 import { Plus, Loader2, Trash2, Edit, Mail, UserCheck, Building2, Send, RefreshCw, Save, StickyNote, MapPin, PhoneCall, ListChecks, ChevronDown, History, UserCog, Clock as ClockIcon, Calendar as CalendarIcon } from "lucide-react";
-import { type ProjectNote, type MyTaskRow, type TaskSubtask, type TaskRemark, type ITTeamMember } from "@/lib/projectTasks";
+import { type ProjectNote, type MyTaskRow, type TaskRemark, type ITTeamMember } from "@/lib/projectTasks";
 
 interface TaskDetailDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   task: MyTaskRow | null;
   itTeam: ITTeamMember[];
-  subtasks: TaskSubtask[];
   remarks: TaskRemark[];
   projectNote: ProjectNote | null;
   currentUserEmail: string;
   onStatusChange: (taskId: string, status: string) => void;
   onAssign: (taskId: string, email: string, name: string) => void;
-  onAddSubtask: (taskId: string, title: string, tag: string, assigneeEmail: string | null) => void;
-  onToggleSubtask: (subtaskId: string, taskId: string, currentStatus: string) => void;
-  onDeleteSubtask: (subtaskId: string, taskId: string) => void;
-  onUpdateSubtaskNote?: (subtaskId: string, taskId: string, note: string) => void;
   onAddRemark: (taskId: string, remark: string) => void;
   onDeleteTask: (taskId: string) => void;
   onSaveProjectNote: (projectId: string, content: string) => void;
-  onFetchSubtasks: (taskId: string) => void;
   onFetchRemarks: (taskId: string) => void;
-  subtasksLoading: boolean;
   remarksLoading: boolean;
   savingRemark: boolean;
   projectNoteLoading: boolean;
@@ -44,36 +37,23 @@ export default function TaskDetailDialog({
   onOpenChange,
   task,
   itTeam,
-  subtasks,
   remarks,
   projectNote,
   currentUserEmail,
   onStatusChange,
   onAssign,
-  onAddSubtask,
-  onToggleSubtask,
-  onDeleteSubtask,
-  onUpdateSubtaskNote,
   onAddRemark,
   onDeleteTask,
   onSaveProjectNote,
-  onFetchSubtasks,
   onFetchRemarks,
-  subtasksLoading,
   remarksLoading,
   savingRemark,
   projectNoteLoading,
 }: TaskDetailDialogProps) {
-  const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
-  const [newSubtaskTag, setNewSubtaskTag] = useState("");
-  const [newSubtaskAssignee, setNewSubtaskAssignee] = useState("");
   const [newRemark, setNewRemark] = useState("");
   const [editingProjectNote, setEditingProjectNote] = useState(false);
   const [projectNoteContent, setProjectNoteContent] = useState(projectNote?.content || "");
   const [showRemarksHistory, setShowRemarksHistory] = useState(true);
-  const [showSubtasks, setShowSubtasks] = useState(true);
-  const [editingSubtaskNoteId, setEditingSubtaskNoteId] = useState<string | null>(null);
-  const [subtaskNoteDraft, setSubtaskNoteDraft] = useState("");
   const confirmAction = useConfirm();
 
   useEffect(() => {
@@ -81,9 +61,6 @@ export default function TaskDetailDialog({
       setProjectNoteContent(projectNote?.content || "");
       setEditingProjectNote(false);
       setNewRemark("");
-      setNewSubtaskTitle("");
-      setNewSubtaskTag("");
-      setNewSubtaskAssignee("");
     }
   }, [task, projectNote]);
 
@@ -115,29 +92,6 @@ export default function TaskDetailDialog({
     { value: "completed", label: "Completed" },
     { value: "blocked", label: "Blocked" }
   ];
-
-  const subtaskTags = [
-    "Design", "Content", "Approval", "Follow-up", "Review",
-    "Blocked", "Urgent", "Research", "Client Input", "Other"
-  ];
-
-  const completedSubtasks = subtasks.filter(s => s.status === "completed").length;
-
-  const handleAddSubtask = () => {
-    if (!newSubtaskTitle.trim()) {
-      toast.error("Please enter subtask title");
-      return;
-    }
-    onAddSubtask(
-      task.id,
-      newSubtaskTitle.trim(),
-      newSubtaskTag,
-      (newSubtaskAssignee && newSubtaskAssignee !== "unassigned") ? newSubtaskAssignee : null
-    );
-    setNewSubtaskTitle("");
-    setNewSubtaskTag("");
-    setNewSubtaskAssignee("");
-  };
 
   const handleAddRemark = () => {
     if (!newRemark.trim()) {
@@ -195,7 +149,7 @@ export default function TaskDetailDialog({
               onClick={async () => {
                 const ok = await confirmAction({
                   title: "Delete this task?",
-                  description: `Remove "${task.task_name}" and its subtasks?`,
+                  description: `Remove "${task.task_name}"?`,
                   confirmLabel: "Delete Task",
                   destructive: true,
                 });
@@ -397,191 +351,6 @@ export default function TaskDetailDialog({
                     </p>
                   )}
                 </div>
-              )}
-            </div>
-
-            <Separator />
-
-            {/* Subtasks Section */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <button 
-                    onClick={() => setShowSubtasks(!showSubtasks)}
-                    className="flex items-center gap-2 hover:opacity-70"
-                  >
-                    <Label className="text-xs text-muted-foreground flex items-center gap-2 cursor-pointer">
-                      <ListChecks className="h-4 w-4" />
-                      Subtasks
-                    </Label>
-                    <Badge variant="outline" className="text-xs">
-                      {completedSubtasks}/{subtasks.length}
-                    </Badge>
-                    <ChevronDown className={`h-4 w-4 transition-transform ${showSubtasks ? "rotate-180" : ""}`} />
-                  </button>
-                </div>
-                <Button 
-                  variant="ghost" 
-                  size="sm" 
-                  className="h-7 text-xs"
-                  onClick={() => onFetchSubtasks(task.id)}
-                >
-                  <RefreshCw className="h-3 w-3 mr-1" />
-                  Refresh
-                </Button>
-              </div>
-
-              {showSubtasks && (
-                <>
-                  {subtasksLoading ? (
-                    <div className="flex justify-center py-4">
-                      <Loader2 className="h-5 w-5 animate-spin" />
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {subtasks.map((subtask) => (
-                        <div 
-                          key={subtask.id} 
-                          className="border rounded-lg p-2 hover:bg-muted/30 transition-colors space-y-2"
-                        >
-                          <div className="flex items-center gap-3">
-                            <input
-                              type="checkbox"
-                              checked={subtask.status === "completed"}
-                              onChange={() => onToggleSubtask(subtask.id, task.id, subtask.status)}
-                              className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary cursor-pointer shrink-0"
-                            />
-                            <span className={`text-sm flex-1 ${subtask.status === "completed" ? "line-through text-muted-foreground" : ""}`}>
-                              {subtask.title}
-                            </span>
-                            {subtask.tag && (
-                              <Badge variant="outline" className="text-xs bg-violet-50 border-violet-200 text-violet-700">
-                                {subtask.tag}
-                              </Badge>
-                            )}
-                            {subtask.assigned_to_name && (
-                              <span className="text-xs text-indigo-600 flex items-center gap-1">
-                                <UserCheck className="h-3 w-3" />
-                                {subtask.assigned_to_name}
-                              </span>
-                            )}
-                            {subtask.created_at && (
-                              <span className="text-[10px] text-muted-foreground whitespace-nowrap">
-                                {format(new Date(subtask.created_at), "dd MMM, hh:mm a")}
-                              </span>
-                            )}
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-6 w-6"
-                              title="Add / edit note"
-                              onClick={() => {
-                                setEditingSubtaskNoteId(editingSubtaskNoteId === subtask.id ? null : subtask.id);
-                                setSubtaskNoteDraft(subtask.note || "");
-                              }}
-                            >
-                              <StickyNote className="h-3 w-3 text-amber-600" />
-                            </Button>
-                            <Button 
-                              variant="ghost" 
-                              size="icon" 
-                              className="h-6 w-6 text-destructive hover:bg-destructive/10"
-                              onClick={() => onDeleteSubtask(subtask.id, task.id)}
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </Button>
-                          </div>
-                          {subtask.note && editingSubtaskNoteId !== subtask.id && (
-                            <div className="ml-7 text-xs bg-amber-50 border border-amber-100 rounded-md p-2 text-amber-900 whitespace-pre-wrap">
-                              <span className="font-medium">📝 Note: </span>{subtask.note}
-                            </div>
-                          )}
-                          {editingSubtaskNoteId === subtask.id && (
-                            <div className="ml-7 space-y-2">
-                              <Textarea
-                                value={subtaskNoteDraft}
-                                onChange={(e) => setSubtaskNoteDraft(e.target.value)}
-                                rows={3}
-                                placeholder="Write the history / note for this subtask..."
-                                className="text-sm"
-                              />
-                              <div className="flex gap-2">
-                                <Button
-                                  size="sm"
-                                  className="h-7 text-xs"
-                                  onClick={() => {
-                                    onUpdateSubtaskNote?.(subtask.id, task.id, subtaskNoteDraft.trim());
-                                    setEditingSubtaskNoteId(null);
-                                    setSubtaskNoteDraft("");
-                                  }}
-                                >
-                                  <Save className="h-3 w-3 mr-1" /> Save Note
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-7 text-xs"
-                                  onClick={() => {
-                                    setEditingSubtaskNoteId(null);
-                                    setSubtaskNoteDraft("");
-                                  }}
-                                >
-                                  Cancel
-                                </Button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                      {subtasks.length === 0 && (
-                        <p className="text-sm text-muted-foreground text-center py-4">
-                          No subtasks yet. Break down this task below.
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Add Subtask Form */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-2">
-                    <Input
-                      value={newSubtaskTitle}
-                      onChange={(e) => setNewSubtaskTitle(e.target.value)}
-                      placeholder="Subtask title..."
-                      className="text-sm"
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") handleAddSubtask();
-                      }}
-                    />
-                    <Select value={newSubtaskTag} onValueChange={setNewSubtaskTag}>
-                      <SelectTrigger className="text-sm">
-                        <SelectValue placeholder="Tag" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {subtaskTags.map(tag => (
-                          <SelectItem key={tag} value={tag}>{tag}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <div className="flex gap-2">
-                      <Select value={newSubtaskAssignee || "unassigned"} onValueChange={setNewSubtaskAssignee}>
-                        <SelectTrigger className="text-sm flex-1">
-                          <SelectValue placeholder="Assign" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="unassigned">Unassigned</SelectItem>
-                          {itTeam.map(member => (
-                            <SelectItem key={member.id} value={member.email}>
-                              {member.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <Button size="sm" onClick={handleAddSubtask} className="shrink-0">
-                        <Plus className="h-3 w-3" />
-                      </Button>
-                    </div>
-                  </div>
-                </>
               )}
             </div>
 

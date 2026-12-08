@@ -4,6 +4,7 @@ export const sidebarPages = {
   "/day-wise-assigned": () => import("@/pages/DayWiseAssigned"),
   "/projects": () => import("@/pages/Projects"),
   "/settings": () => import("@/pages/Settings"),
+  "/admin/dashboard": () => import("@/pages/AdminDashboard"),
   "/admin/users": () => import("@/pages/AllUsers"),
   "/profile": () => import("@/pages/Profile"),
 };

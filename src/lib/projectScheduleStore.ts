@@ -19,6 +19,7 @@ export interface ProjectSummaryForSchedule {
   name: string;
   brand_name: string | null;
   status: string | null;
+  project_manager?: string | null;
 }
 
 export interface ProjectScheduleLoadResult {
@@ -126,7 +127,7 @@ export async function loadMergedProjectSchedules(userId: string, email?: string 
   const projectStatusById = new Map<string, string | null>();
 
   const [projectResult, noteResult] = await Promise.allSettled([
-    supabase.from("projects").select("id, name, brand_name, status").order("name"),
+    supabase.from("projects").select("id, name, brand_name, status, project_manager").order("name"),
     supabase.from("project_notes")
       .select("project_id, content, created_at, updated_at, created_by_email")
       .eq("note_type", SCHEDULE_NOTE_TYPE)
@@ -140,6 +141,7 @@ export async function loadMergedProjectSchedules(userId: string, email?: string 
         name: row.name,
         brand_name: row.brand_name ?? null,
         status: row.status ?? null,
+        project_manager: row.project_manager ?? null,
       };
       projects.push(summary);
       projectById.set(row.id, summary);

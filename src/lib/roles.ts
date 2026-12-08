@@ -3,20 +3,9 @@ export type AppRole = (typeof assignableRoles)[number];
 
 export const employeeDepartments = [
   "Sales",
-  "HR",
-  "Telecalling",
-  "Product Discovery",
-  "Branding",
-  "Packaging",
-  "Website Development",
-  "Social Media",
-  "Marketplace Listing",
-  "Performance Marketing",
-  "Trademark",
-  "Production",
+  "IT",
+  "Creative",
   "Operations",
-  "Finance",
-  "Others",
 ] as const;
 
 export function canOpenCrmPage(_roles: readonly string[], _pathname: string) {

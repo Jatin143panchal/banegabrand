@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
-import { isAdminOrOwnerRole } from "@/lib/roles";
+import { useMyProjectAccessScope } from "@/hooks/useProjectAccess";
+import { isAdminOrOwnerRole, isOwnerRole } from "@/lib/roles";
 import {
   CommandDialog,
   CommandEmpty,
@@ -20,6 +21,7 @@ import {
   PhoneCall,
   Plus,
   Settings,
+  ShieldCheck,
   UserCircle,
   Users,
 } from "lucide-react";
@@ -42,6 +44,7 @@ interface SearchProject {
   name: string;
   project_id: string | null;
   brand_name: string | null;
+  project_manager?: string | null;
 }
 
 export function GlobalCommandPalette({
@@ -58,6 +61,8 @@ export function GlobalCommandPalette({
   const [projects, setProjects] = useState<SearchProject[]>([]);
   const navigate = useNavigate();
   const isAdmin = isAdminOrOwnerRole(roles);
+  const isOwner = isOwnerRole(roles);
+  const projectAccess = useMyProjectAccessScope();
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -93,13 +98,20 @@ export function GlobalCommandPalette({
           .limit(6),
         supabase
           .from("projects")
-          .select("id,name,project_id,brand_name")
+          .select("id,name,project_id,brand_name,project_manager")
           .or(`name.ilike.%${escaped}%,project_id.ilike.%${escaped}%,brand_name.ilike.%${escaped}%`)
-          .limit(6),
+          .limit(isAdmin ? 6 : 20),
       ]);
       if (!active) return;
       if (!leadRes.error) setLeads((leadRes.data ?? []) as SearchLead[]);
-      if (!projectRes.error) setProjects((projectRes.data ?? []) as SearchProject[]);
+      if (!projectRes.error) {
+        const rows = (projectRes.data ?? []) as SearchProject[];
+        setProjects(
+          isAdmin
+            ? rows
+            : rows.filter((p) => projectAccess.canViewProject({ id: p.id, project_manager: p.project_manager })).slice(0, 6),
+        );
+      }
     }, 180);
 
     return () => {
@@ -110,17 +122,18 @@ export function GlobalCommandPalette({
 
   const pages = useMemo(() => {
     const list = [
-      { label: "My Day", url: "/my-day", icon: CalendarCheck2, adminOnly: false },
-      { label: "Leads", url: "/leads", icon: LayoutGrid, adminOnly: false },
-      { label: "Follow-ups Due", url: "/leads?section=followups", icon: PhoneCall, adminOnly: false },
-      { label: "Projects", url: "/projects", icon: BriefcaseBusiness, adminOnly: false },
-      { label: "My Profile", url: "/profile", icon: UserCircle, adminOnly: false },
-      { label: "Settings", url: "/settings", icon: Settings, adminOnly: false },
-      { label: "Day-Wise Assigned Leads", url: "/day-wise-assigned", icon: CalendarDays, adminOnly: true },
-      { label: "Employees", url: "/admin/users", icon: Users, adminOnly: true },
+      { label: "My Day", url: "/my-day", icon: CalendarCheck2, adminOnly: false, ownerOnly: false },
+      { label: "Leads", url: "/leads", icon: LayoutGrid, adminOnly: false, ownerOnly: false },
+      { label: "Follow-ups Due", url: "/leads?section=followups", icon: PhoneCall, adminOnly: false, ownerOnly: false },
+      { label: "Projects", url: "/projects", icon: BriefcaseBusiness, adminOnly: false, ownerOnly: false },
+      { label: "My Profile", url: "/profile", icon: UserCircle, adminOnly: false, ownerOnly: false },
+      { label: "Settings", url: "/settings", icon: Settings, adminOnly: false, ownerOnly: false },
+      { label: "Admin Dashboard", url: "/admin/dashboard", icon: ShieldCheck, adminOnly: true, ownerOnly: false },
+      { label: "Day-Wise Assigned Leads", url: "/day-wise-assigned", icon: CalendarDays, adminOnly: true, ownerOnly: false },
+      { label: "Employees", url: "/admin/users", icon: Users, adminOnly: true, ownerOnly: false },
     ];
-    return list.filter((p) => !p.adminOnly || isAdmin);
-  }, [isAdmin]);
+    return list.filter((p) => (!p.adminOnly || isAdmin) && (!p.ownerOnly || isOwner));
+  }, [isAdmin, isOwner]);
 
   const go = (to: string) => {
     setOpen(false);

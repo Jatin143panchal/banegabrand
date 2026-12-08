@@ -3,12 +3,12 @@ import {
   BriefcaseBusiness,
   CalendarCheck2,
   LayoutGrid,
-  Settings,
+  ShieldCheck,
   UserCircle,
   Users,
 } from "lucide-react";
 import { useLocation } from "react-router-dom";
-import { canOpenCrmPage, isAdminOrOwnerRole } from "@/lib/roles";
+import { canOpenCrmPage, isAdminOrOwnerRole, isOwnerRole } from "@/lib/roles";
 import { NavLink } from "@/components/NavLink";
 import { Sidebar, SidebarContent, SidebarGroup, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarHeader, SidebarFooter, useSidebar } from "@/components/ui/sidebar";
 
@@ -22,11 +22,11 @@ const groups = [
   },
 ];
 const management = [
-  { title: "Employees", url: "/admin/users", icon: Users },
+  { title: "Admin Dashboard", url: "/admin/dashboard", icon: ShieldCheck, ownerOnly: false },
+  { title: "Employees", url: "/admin/users", icon: Users, ownerOnly: false },
 ];
 const account = [
   { title: "My profile", url: "/profile", icon: UserCircle },
-  { title: "Settings", url: "/settings", icon: Settings },
 ];
 
 export function CrmSidebar({ roles }: { roles: readonly string[] }) {
@@ -34,9 +34,11 @@ export function CrmSidebar({ roles }: { roles: readonly string[] }) {
   const { pathname, search } = useLocation();
   const collapsed = !isMobile && state === "collapsed";
   const admin = isAdminOrOwnerRole(roles);
+  const owner = isOwnerRole(roles);
+  const visibleManagement = management.filter((item) => !item.ownerOnly || owner);
   const sections = [
     ...groups,
-    ...(admin ? [{ label: "Management", links: management }] : []),
+    ...(admin ? [{ label: "Management", links: visibleManagement }] : []),
   ];
   const isLinkActive = (url: string) => {
     const [linkPath, linkQuery] = url.split("?");

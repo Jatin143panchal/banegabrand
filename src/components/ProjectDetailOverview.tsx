@@ -1,5 +1,7 @@
 import { errorMessage } from "@/lib/errorMessage";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { isSalesMember } from "@/lib/adminDashboard";
 import {
   AlertTriangle,
   CalendarRange, FolderOpen, Loader2,
@@ -112,6 +114,44 @@ export function ProjectDetailOverview({
   const [modalCommentDraft, setModalCommentDraft] = useState("");
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const { data: allProfiles = [] } = useAllProfiles();
+  const { data: profileDepartments = [] } = useQuery({
+    queryKey: ["overview-non-sales-managers"],
+    staleTime: 5 * 60 * 1000,
+    queryFn: async () => {
+      const { data } = await supabase
+        .from("profiles")
+        .select("user_id, display_name, email, department, job_title, employee_status");
+      return (data ?? []) as {
+        user_id: string;
+        display_name: string | null;
+        email: string | null;
+        department: string | null;
+        job_title: string | null;
+        employee_status: string | null;
+      }[];
+    },
+  });
+
+  const managerOptions = useMemo(() => {
+    const byName = new Map<string, { name: string; email?: string; userId?: string }>();
+    for (const p of profileDepartments) {
+      if ((p.employee_status || "").toLowerCase() === "inactive") continue;
+      if (isSalesMember({ department: p.department, jobTitle: p.job_title })) continue;
+      const name = (p.display_name || p.email || "").trim();
+      if (!name) continue;
+      byName.set(name.toLowerCase(), {
+        name,
+        email: p.email || undefined,
+        userId: p.user_id || undefined,
+      });
+    }
+    for (const m of MANAGER_OPTIONS) {
+      if (!byName.has(m.toLowerCase())) {
+        byName.set(m.toLowerCase(), { name: m });
+      }
+    }
+    return Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [profileDepartments]);
 
   // Form state following the exact 16-column sheet hierarchy + essential project details
   const [clientName, setClientName] = useState(project.name || "");
@@ -186,10 +226,22 @@ export function ProjectDetailOverview({
     setSaving(true);
     try {
       const nowIso = new Date().toISOString();
+      const matchedManager = managerOptions.find(
+        (m) => m.name.toLowerCase() === manager.trim().toLowerCase(),
+      );
+      const pmValue = !manager.trim()
+        ? null
+        : matchedManager?.email
+          ? JSON.stringify({
+              name: matchedManager.name,
+              email: matchedManager.email,
+              user_id: matchedManager.userId,
+            })
+          : manager.trim();
       const projectPatch = {
         name: clientName.trim(),
         brand_name: brandName.trim() || null,
-        project_manager: manager.trim() || null,
+        project_manager: pmValue,
         client_phone: mobNumber.trim() || null,
         client_email: emailAddress.trim() || null,
         client_address: clientAddress.trim() || null,
@@ -444,19 +496,27 @@ export function ProjectDetailOverview({
             />
           </div>
           <div className="space-y-1">
-            <Label className="text-xs">Manager</Label>
-            <Input
-              list="manager-options"
-              value={manager}
-              onChange={(e) => setManager(e.target.value)}
-              placeholder="Tripti, Tanishqa, Pankaj..."
-              className="h-9 text-sm"
-            />
-            <datalist id="manager-options">
-              {MANAGER_OPTIONS.map((m) => (
-                <option key={m} value={m} />
-              ))}
-            </datalist>
+            <Label className="text-xs">Project Manager</Label>
+            <Select
+              value={manager.trim() || "__unassigned__"}
+              onValueChange={(v) => setManager(v === "__unassigned__" ? "" : v)}
+            >
+              <SelectTrigger className="h-9 text-sm">
+                <SelectValue placeholder="Select project manager..." />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__unassigned__">Unassigned</SelectItem>
+                {manager.trim() &&
+                  !managerOptions.some((m) => m.name.toLowerCase() === manager.trim().toLowerCase()) && (
+                    <SelectItem value={manager.trim()}>{manager.trim()}</SelectItem>
+                  )}
+                {managerOptions.map((m) => (
+                  <SelectItem key={m.name} value={m.name}>
+                    {m.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
           <div className="space-y-1">
             <Label className="text-xs">Mob Number</Label>

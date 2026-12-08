@@ -10,6 +10,7 @@ import {
 import { updateEmployeePassword, validateOptionalPassword } from "@/lib/employeePassword";
 import { fetchAssignedLeadTotalsWithFallback, updateEmployeeWithFallback } from "@/lib/supabaseFallbacks";
 import { AddEmployee } from "@/components/AddEmployee";
+import { DepartmentMultiSelect } from "@/components/DepartmentMultiSelect";
 import { useConfirm } from "@/components/ConfirmDialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/contexts/AuthContext";
@@ -508,29 +509,16 @@ export default function AllUsers() {
                 </Select>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="grid gap-2">
-                <Label>Department</Label>
-                <Select
-                  value={editForm.department || "none"}
-                  onValueChange={v => setEditForm({ ...editForm, department: v === "none" ? "" : v })}
-                >
-                  <SelectTrigger><SelectValue placeholder="Select department" /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none">Not Assigned</SelectItem>
-                    {editForm.department && !employeeDepartments.some(d => d === editForm.department) && (
-                      <SelectItem value={editForm.department}>{editForm.department}</SelectItem>
-                    )}
-                    {employeeDepartments.map(dept => (
-                      <SelectItem key={dept} value={dept}>{dept}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="grid gap-2">
-                <Label>Job Title</Label>
-                <Input value={editForm.job_title} onChange={e => setEditForm({ ...editForm, job_title: e.target.value })} placeholder="Executive..." />
-              </div>
+            <div className="grid gap-2">
+              <Label>Departments (select one or more)</Label>
+              <DepartmentMultiSelect
+                value={editForm.department}
+                onChange={v => setEditForm({ ...editForm, department: v })}
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label>Job Title</Label>
+              <Input value={editForm.job_title} onChange={e => setEditForm({ ...editForm, job_title: e.target.value })} placeholder="Executive..." />
             </div>
             <div className="grid gap-2">
               <Label>Status</Label>

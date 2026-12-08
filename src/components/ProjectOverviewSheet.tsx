@@ -126,7 +126,7 @@ export function ProjectOverviewSheet({
               <th className="px-4 py-3 w-14 text-center">S.No</th>
               <th className="px-4 py-3 min-w-[180px]">Client Name</th>
               <th className="px-4 py-3 min-w-[140px]">Brand Name</th>
-              <th className="px-4 py-3 min-w-[130px]">Manager</th>
+              <th className="px-4 py-3 min-w-[140px]">Project Manager</th>
               <th className="px-4 py-3 min-w-[125px]">Work Activity Date</th>
               <th className="px-4 py-3 min-w-[230px]">Work Activity</th>
               <th className="px-4 py-3 min-w-[110px]">Status</th>
