@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+km import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -8,7 +8,7 @@ import { toIstDateKey } from "@/lib/dayWiseAssignments";
 import { formatStageLabel, safeFormatDate } from "@/lib/leadConstants";
 import { isSalesMember, parseDepartments } from "@/lib/adminDashboard";
 import { employeeDepartments } from "@/lib/roles";
-import { useIsAdmin, useUserRoles } from "@/hooks/useAdmin";
+import { useAllProfiles, useIsAdmin, useIsOwner, useUserRoles } from "@/hooks/useAdmin";
 import { useMyProfile } from "@/hooks/useMyProfile";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -68,9 +68,12 @@ interface MyActivityRow {
   description: string | null;
   due_date: string | null;
   completed: boolean;
+  completed_at: string | null;
   task_status: string | null;
   contact_name: string | null;
   created_at: string | null;
+  assigned_to: string | null;
+  user_id: string;
 }
 
 interface MyProjectTaskRow {
@@ -85,6 +88,7 @@ interface MyProjectTaskRow {
   assigned_to_email: string | null;
   assigned_by_email: string | null;
   assigned_at: string | null;
+  completion_date: string | null;
   created_at: string | null;
   projects: { id: string; name: string; project_id: string | null } | null;
 }
@@ -123,15 +127,19 @@ export default function MyDay() {
   const today = crmToday();
   const { data: userRoles = [] } = useUserRoles();
   const { data: isAdmin = false } = useIsAdmin();
+  const { data: isOwner = false } = useIsOwner();
   const { data: myProfile } = useMyProfile();
+  const { data: allProfiles = [] } = useAllProfiles();
   const quickInputRef = useRef<HTMLInputElement | null>(null);
 
   const [deptTab, setDeptTab] = useState<string>("all");
   const [taskSearch, setTaskSearch] = useState<string>("");
   const [priorityFilter, setPriorityFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState<"pending" | "completed" | "all">("pending");
   const [sortBy, setSortBy] = useState<"due_date" | "priority" | "title">("due_date");
   const [quickTitle, setQuickTitle] = useState<string>("");
   const [quickPriority, setQuickPriority] = useState<string>("medium");
+  const [quickAssignee, setQuickAssignee] = useState<string>("self");
   const [quickDept, setQuickDept] = useState<string>("Operations");
   const [quickDueDate, setQuickDueDate] = useState<string>("");
 
@@ -168,17 +176,24 @@ export default function MyDay() {
   });
 
   const activitiesQuery = useQuery({
-    queryKey: ["my-day", "activities", user?.id],
+    queryKey: ["my-day", "activities", user?.id, isOwner],
     enabled: !!user?.id,
     refetchInterval: 30_000,
     queryFn: async () => {
-      const { data, error } = await supabase
+      let query = supabase
         .from("activities")
-        .select("id,title,type,description,due_date,completed,task_status,contact_name,created_at")
-        .eq("assigned_to", user!.id)
-        .eq("completed", false)
+        .select("id,title,type,description,due_date,completed,completed_at,task_status,contact_name,created_at,assigned_to,user_id");
+
+      if (isOwner) {
+        query = query.or(`assigned_to.eq.${user!.id},user_id.eq.${user!.id}`);
+      } else {
+        query = query.eq("assigned_to", user!.id);
+      }
+
+      const { data, error } = await query
+        .order("completed", { ascending: true })
         .order("due_date", { ascending: true, nullsFirst: false })
-        .limit(50);
+        .limit(100);
       if (error) throw error;
       return (data ?? []) as MyActivityRow[];
     },
@@ -195,14 +210,12 @@ export default function MyDay() {
       if (filters.length === 0) return [];
       const { data, error } = await supabase
         .from("project_tasks")
-        .select("id,project_id,task_name,status,due_date,priority,department,assigned_to_name,assigned_to_email,assigned_by_email,assigned_at,created_at,projects(id,name,project_id)")
+        .select("id,project_id,task_name,status,due_date,priority,department,assigned_to_name,assigned_to_email,assigned_by_email,assigned_at,completion_date,created_at,projects(id,name,project_id)")
         .or(filters.join(","))
         .order("due_date", { ascending: true, nullsFirst: false })
         .limit(100);
       if (error) throw error;
-      return ((data ?? []) as unknown as MyProjectTaskRow[]).filter(
-        (t) => (t.status || "").trim().toLowerCase() !== "completed",
-      );
+      return (data ?? []) as unknown as MyProjectTaskRow[];
     },
   });
 
@@ -210,7 +223,11 @@ export default function MyDay() {
     mutationFn: async (activityId: string) => {
       const { error } = await supabase
         .from("activities")
-        .update({ completed: true, task_status: "completed" })
+        .update({
+          completed: true,
+          task_status: "completed",
+          completed_at: new Date().toISOString(),
+        })
         .eq("id", activityId);
       if (error) throw error;
     },
@@ -218,6 +235,9 @@ export default function MyDay() {
       toast.success("Task marked completed");
       void queryClient.invalidateQueries({ queryKey: ["my-day", "activities"] });
       void queryClient.invalidateQueries({ queryKey: ["admin", "dashboard-summary"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin-dashboard"] });
+      void queryClient.invalidateQueries({ queryKey: ["my_tasks"] });
+      void queryClient.invalidateQueries({ queryKey: ["all_tasks"] });
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : "Could not update task");
@@ -251,22 +271,30 @@ export default function MyDay() {
   const addQuickTask = useMutation({
     mutationFn: async () => {
       if (!user?.id || !quickTitle.trim()) return;
+      const targetUserId = quickAssignee === "self" ? user.id : quickAssignee;
       const { error } = await supabase.from("activities").insert({
         title: quickTitle.trim(),
         type: effectiveQuickDept || "Task",
         task_status: quickPriority || "medium",
         due_date: quickDueDate || null,
         completed: false,
-        assigned_to: user.id,
+        assigned_to: targetUserId,
         user_id: user.id,
       });
       if (error) throw error;
+      return targetUserId;
     },
-    onSuccess: () => {
-      toast.success("Task added to My Day");
+    onSuccess: (targetUserId) => {
+      const assignedName =
+        targetUserId && targetUserId !== user?.id
+          ? profileNameByUserId.get(targetUserId) || "employee"
+          : null;
+      toast.success(assignedName ? `Task assigned to ${assignedName}` : "Task added to My Day");
       setQuickTitle("");
       setQuickDueDate("");
+      setQuickAssignee("self");
       void queryClient.invalidateQueries({ queryKey: ["my-day", "activities"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin", "dashboard-summary"] });
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : "Could not add task");
@@ -329,8 +357,16 @@ export default function MyDay() {
   );
 
   const showLeadsSection = isSalesUser || activeLeads.length > 0;
-  const projectTasks = projectTasksQuery.data ?? [];
-  const crmTasks = activitiesQuery.data ?? [];
+  const allProjectTasks = projectTasksQuery.data ?? [];
+  const allCrmTasks = activitiesQuery.data ?? [];
+  const projectTasks = useMemo(
+    () => allProjectTasks.filter((t) => (t.status || "").trim().toLowerCase() !== "completed"),
+    [allProjectTasks],
+  );
+  const crmTasks = useMemo(
+    () => allCrmTasks.filter((t) => !t.completed),
+    [allCrmTasks],
+  );
 
   const ownerDisplayName =
     myProfile?.display_name?.trim() ||
@@ -338,39 +374,81 @@ export default function MyDay() {
     user?.email?.split("@")[0] ||
     "Me";
 
+  const profileNameByUserId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of allProfiles) {
+      if (p.user_id) {
+        const name = p.display_name?.trim() || p.email?.split("@")[0] || "Employee";
+        map.set(p.user_id, name);
+      }
+    }
+    return map;
+  }, [allProfiles]);
+
+  const assigneeOptions = useMemo(() => {
+    return allProfiles
+      .filter((p) => p.user_id && p.user_id !== user?.id)
+      .map((p) => ({
+        user_id: p.user_id,
+        label: p.display_name?.trim() || p.email?.split("@")[0] || p.email || "Employee",
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [allProfiles, user?.id]);
+
   const unifiedTasks = useMemo(() => {
     const rows = [
-      ...projectTasks.map((pt) => ({
-        id: pt.id,
-        kind: "project" as const,
-        title: pt.task_name,
-        subtitle: pt.projects?.name || "Project",
-        linkTo: `/projects/${pt.project_id}/tasks`,
-        priority: pt.priority || "medium",
-        owner: pt.assigned_to_name || ownerDisplayName,
-        department: pt.department || myProfileMetaQuery.data?.department || "Project",
-        assignedBy: pt.assigned_by_email ? pt.assigned_by_email.split("@")[0] : "Admin",
-        assignedDate: pt.assigned_at || pt.created_at || "",
-        dueDate: pt.due_date ? pt.due_date.slice(0, 10) : "",
-      })),
-      ...crmTasks.map((act) => ({
-        id: act.id,
-        kind: "activity" as const,
-        title: act.title,
-        subtitle: act.contact_name || "",
-        linkTo: null as string | null,
-        priority: act.task_status || "medium",
-        owner: ownerDisplayName,
-        department: act.type || myProfileMetaQuery.data?.department || "General",
-        assignedBy: "Self",
-        assignedDate: act.created_at || "",
-        dueDate: act.due_date ? act.due_date.slice(0, 10) : "",
-      })),
+      ...allProjectTasks.map((pt) => {
+        const isCompleted = (pt.status || "").trim().toLowerCase() === "completed";
+        return {
+          id: pt.id,
+          kind: "project" as const,
+          title: pt.task_name,
+          subtitle: pt.projects?.name || "Project",
+          linkTo: `/projects/${pt.project_id}/tasks`,
+          priority: pt.priority || "medium",
+          owner: pt.assigned_to_name || ownerDisplayName,
+          department: pt.department || myProfileMetaQuery.data?.department || "Project",
+          assignedBy: pt.assigned_by_email ? pt.assigned_by_email.split("@")[0] : "Admin",
+          assignedDate: pt.assigned_at || pt.created_at || "",
+          dueDate: pt.due_date ? pt.due_date.slice(0, 10) : "",
+          completed: isCompleted,
+          completedDate: pt.completion_date || "",
+        };
+      }),
+      ...allCrmTasks.map((act) => {
+        const isAssignedToMe = !act.assigned_to || act.assigned_to === user?.id;
+        const ownerName = isAssignedToMe
+          ? ownerDisplayName
+          : profileNameByUserId.get(act.assigned_to!) || "Employee";
+        const assignedByName =
+          act.user_id === act.assigned_to
+            ? "Self"
+            : act.user_id === user?.id
+              ? ownerDisplayName
+              : profileNameByUserId.get(act.user_id) || "Owner";
+        return {
+          id: act.id,
+          kind: "activity" as const,
+          title: act.title,
+          subtitle: act.contact_name || "",
+          linkTo: null as string | null,
+          priority: act.task_status || "medium",
+          owner: ownerName,
+          department: act.type || myProfileMetaQuery.data?.department || "General",
+          assignedBy: assignedByName,
+          assignedDate: act.created_at || "",
+          dueDate: act.due_date ? act.due_date.slice(0, 10) : "",
+          completed: Boolean(act.completed),
+          completedDate: act.completed_at || "",
+        };
+      }),
     ];
 
     const q = taskSearch.trim().toLowerCase();
     return rows
       .filter((row) => {
+        if (statusFilter === "pending" && row.completed) return false;
+        if (statusFilter === "completed" && !row.completed) return false;
         if (deptTab !== "all" && row.department.toLowerCase() !== deptTab.toLowerCase()) {
           return false;
         }
@@ -382,7 +460,8 @@ export default function MyDay() {
           return (
             row.title.toLowerCase().includes(q) ||
             row.subtitle.toLowerCase().includes(q) ||
-            row.department.toLowerCase().includes(q)
+            row.department.toLowerCase().includes(q) ||
+            row.owner.toLowerCase().includes(q)
           );
         }
         return true;
@@ -399,7 +478,7 @@ export default function MyDay() {
         if (!a.dueDate && b.dueDate) return 1;
         return 0;
       });
-  }, [projectTasks, crmTasks, ownerDisplayName, myProfileMetaQuery.data?.department, deptTab, priorityFilter, taskSearch, sortBy]);
+  }, [allProjectTasks, allCrmTasks, ownerDisplayName, profileNameByUserId, user?.id, myProfileMetaQuery.data?.department, statusFilter, deptTab, priorityFilter, taskSearch, sortBy]);
 
   const myDepartments = useMemo(
     () => parseDepartments(myProfileMetaQuery.data?.department),
@@ -543,6 +622,16 @@ export default function MyDay() {
                     <SelectItem value="P3">P3 · Low</SelectItem>
                   </SelectContent>
                 </Select>
+                <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as typeof statusFilter)}>
+                  <SelectTrigger className="h-8 w-[125px] text-xs">
+                    <SelectValue placeholder="Status" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="pending">Pending</SelectItem>
+                    <SelectItem value="completed">Completed</SelectItem>
+                    <SelectItem value="all">All Tasks</SelectItem>
+                  </SelectContent>
+                </Select>
                 <Select value={sortBy} onValueChange={(v) => setSortBy(v as typeof sortBy)}>
                   <SelectTrigger className="h-8 w-[135px] text-xs">
                     <SelectValue placeholder="Sort" />
@@ -554,7 +643,7 @@ export default function MyDay() {
                   </SelectContent>
                 </Select>
               </div>
-              {isAdmin && (
+              {isOwner && (
                 <Button
                   size="sm"
                   variant="outline"
@@ -579,20 +668,23 @@ export default function MyDay() {
                     <TableHead className="w-[125px] text-xs">Assigned By</TableHead>
                     <TableHead className="w-[125px] text-xs">Assigned Date</TableHead>
                     <TableHead className="w-[110px] text-xs">Due Date</TableHead>
+                    <TableHead className="w-[125px] text-xs">Completed Date</TableHead>
                     <TableHead className="w-[80px] text-center text-xs">Complete</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {unifiedTasks.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={9} className="py-8 text-center text-sm text-muted-foreground">
-                        No pending tasks here. Add a record below or check another tab.
+                      <TableCell colSpan={10} className="py-8 text-center text-sm text-muted-foreground">
+                        {statusFilter === "completed"
+                          ? "No completed tasks yet."
+                          : "No pending tasks here. Add a record below or check another tab."}
                       </TableCell>
                     </TableRow>
                   ) : (
                     unifiedTasks.map((row, idx) => {
                       const prio = getPriorityPill(row.priority);
-                      const overdue = Boolean(row.dueDate && row.dueDate < today);
+                      const overdue = Boolean(!row.completed && row.dueDate && row.dueDate < today);
                       const initials = row.owner
                         .split(" ")
                         .map((p) => p[0])
@@ -606,11 +698,22 @@ export default function MyDay() {
                           </TableCell>
                           <TableCell>
                             {row.linkTo ? (
-                              <Link to={row.linkTo} className="font-medium text-sm hover:underline block">
+                              <Link
+                                to={row.linkTo}
+                                className={`font-medium text-sm hover:underline block ${
+                                  row.completed ? "line-through text-muted-foreground" : ""
+                                }`}
+                              >
                                 {row.title}
                               </Link>
                             ) : (
-                              <span className="font-medium text-sm block">{row.title}</span>
+                              <span
+                                className={`font-medium text-sm block ${
+                                  row.completed ? "line-through text-muted-foreground" : ""
+                                }`}
+                              >
+                                {row.title}
+                              </span>
                             )}
                             {row.subtitle && (
                               <span className="text-[11px] text-muted-foreground">{row.subtitle}</span>
@@ -647,12 +750,18 @@ export default function MyDay() {
                           <TableCell className={`text-xs ${overdue ? "text-red-600 font-semibold" : "text-muted-foreground"}`}>
                             {row.dueDate ? (overdue ? `${row.dueDate} (Late)` : row.dueDate) : "—"}
                           </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {row.completed && row.completedDate
+                              ? safeFormatDate(row.completedDate, "dd MMM yyyy")
+                              : "—"}
+                          </TableCell>
                           <TableCell className="text-center">
                             <Checkbox
-                              checked={false}
+                              checked={row.completed}
                               aria-label={`Complete ${row.title}`}
-                              disabled={completeProjectTask.isPending || toggleActivity.isPending}
+                              disabled={row.completed || completeProjectTask.isPending || toggleActivity.isPending}
                               onCheckedChange={() => {
+                                if (row.completed) return;
                                 if (row.kind === "project") {
                                   completeProjectTask.mutate(row.id);
                                 } else {
@@ -666,8 +775,8 @@ export default function MyDay() {
                     })
                   )}
 
-                  {/* Inline Quick-Add Row (Owner / Admin only) */}
-                  {isAdmin && (
+                  {/* Inline Quick-Add Row (Owner only) */}
+                  {isOwner && (
                   <TableRow className="bg-muted/10 hover:bg-muted/20">
                     <TableCell className="text-center text-muted-foreground">
                       <Plus className="h-3.5 w-3.5 mx-auto" />
@@ -700,7 +809,21 @@ export default function MyDay() {
                         </SelectContent>
                       </Select>
                     </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">{ownerDisplayName}</TableCell>
+                    <TableCell>
+                      <Select value={quickAssignee} onValueChange={setQuickAssignee}>
+                        <SelectTrigger className="h-8 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="self">{ownerDisplayName} (Self)</SelectItem>
+                          {assigneeOptions.map((emp) => (
+                            <SelectItem key={emp.user_id} value={emp.user_id}>
+                              {emp.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </TableCell>
                     <TableCell>
                       <Select value={effectiveQuickDept} onValueChange={setQuickDept}>
                         <SelectTrigger className="h-8 text-xs">
@@ -715,7 +838,9 @@ export default function MyDay() {
                         </SelectContent>
                       </Select>
                     </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">Self</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {quickAssignee === "self" ? "Self" : ownerDisplayName}
+                    </TableCell>
                     <TableCell className="text-xs text-muted-foreground">{today}</TableCell>
                     <TableCell>
                       <Input
@@ -725,6 +850,7 @@ export default function MyDay() {
                         className="h-8 text-xs"
                       />
                     </TableCell>
+                    <TableCell className="text-xs text-muted-foreground">—</TableCell>
                     <TableCell className="text-center">
                       <Button
                         size="sm"
