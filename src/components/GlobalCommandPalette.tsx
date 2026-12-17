@@ -58,22 +58,15 @@ export function GlobalCommandPalette({
 
   const [query, setQuery] = useState("");
   const [leads, setLeads] = useState<SearchLead[]>([]);
-  const [projects, setProjects] = useState<SearchProject[]>([]);
+  const [projectResults, setProjects] = useState<SearchProject[]>([]);
   const navigate = useNavigate();
   const isAdmin = isAdminOrOwnerRole(roles);
   const isOwner = isOwnerRole(roles);
   const projectAccess = useMyProjectAccessScope();
+  const projects = isAdmin ? projectResults : projectResults.filter(p =>
+    projectAccess.canViewProject({ id: p.id, project_manager: p.project_manager }),
+  ).slice(0, 6);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setOpen(!open);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, setOpen]);
 
   useEffect(() => {
     if (!open) {
@@ -106,11 +99,7 @@ export function GlobalCommandPalette({
       if (!leadRes.error) setLeads((leadRes.data ?? []) as SearchLead[]);
       if (!projectRes.error) {
         const rows = (projectRes.data ?? []) as SearchProject[];
-        setProjects(
-          isAdmin
-            ? rows
-            : rows.filter((p) => projectAccess.canViewProject({ id: p.id, project_manager: p.project_manager })).slice(0, 6),
-        );
+        setProjects(rows);
       }
     }, 180);
 
@@ -118,7 +107,7 @@ export function GlobalCommandPalette({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [open, query]);
+  }, [open, query, isAdmin]);
 
   const pages = useMemo(() => {
     const list = [

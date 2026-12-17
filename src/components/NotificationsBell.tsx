@@ -94,14 +94,17 @@ export function NotificationsBell() {
       )
       .subscribe();
 
-    const pollTimer = window.setInterval(() => {
-      void load();
-    }, 25_000);
+    const refreshVisible = () => {
+      if (!document.hidden) void load();
+    };
+    const pollTimer = window.setInterval(refreshVisible, 25_000);
+    document.addEventListener("visibilitychange", refreshVisible);
     const onRefresh = () => { void load(); };
     window.addEventListener("crm:notifications-refresh", onRefresh);
 
     return () => {
       window.clearInterval(pollTimer);
+      document.removeEventListener("visibilitychange", refreshVisible);
       window.removeEventListener("crm:notifications-refresh", onRefresh);
       supabase.removeChannel(ch);
     };

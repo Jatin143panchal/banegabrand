@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import type { TablesInsert, TablesUpdate } from "@/integrations/supabase/types";
 import { useLocation, useSearchParams, useNavigate } from "react-router-dom";
 import { errorMessage } from "@/lib/errorMessage";
@@ -35,12 +36,10 @@ import {
   avatarColor,
   getLeadScore,
 } from "@/lib/leadConstants";
-import { findDuplicateLeads, partitionImportDuplicates } from "@/lib/leadDedupe";
+import { AddLeadDialog } from "@/components/AddLeadDialog";
+import { loadRemainingLeads } from "@/lib/loadRemainingLeads";
+import { partitionImportDuplicates } from "@/lib/leadDedupe";
 import { automationService } from "@/services/automation";
-import { LeadDetailDrawer } from "@/components/LeadDetailDrawer";
-import { LeadKanbanBoard } from "@/components/LeadKanbanBoard";
-import { RoundRobinAssignDialog } from "@/components/RoundRobinAssignDialog";
-import { DayWiseAssignmentsTab } from "@/components/DayWiseAssignmentsTab";
 import { WhatsAppTemplateMenu } from "@/components/WhatsAppTemplateMenu";
 import { LeadAssignmentReview, type AssignmentRequest } from "@/components/LeadAssignmentReview";
 import { useConfirm } from "@/components/ConfirmDialog";
@@ -62,7 +61,7 @@ import { useLeadActivityLogger } from "@/hooks/useLeadActivity";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import {
-  Plus, Search, Loader2, Upload, FileSpreadsheet, Trash2, Edit, Eye,
+  Search, Loader2, Upload, FileSpreadsheet, Trash2, Edit, Eye,
   Download, X, UserCheck, CheckSquare, Users, Phone,
   Calendar, Flag, XCircle,
   Flame, Snowflake, Sun, ChevronLeft, ChevronRight,
@@ -73,6 +72,11 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { isToday, subDays } from "date-fns";
 import { toast } from "sonner";
+
+const LeadDetailDrawer = lazy(() => import("@/components/LeadDetailDrawer").then(m => ({ default: m.LeadDetailDrawer })));
+const LeadKanbanBoard = lazy(() => import("@/components/LeadKanbanBoard").then(m => ({ default: m.LeadKanbanBoard })));
+const DayWiseAssignmentsTab = lazy(() => import("@/components/DayWiseAssignmentsTab").then(m => ({ default: m.DayWiseAssignmentsTab })));
+const RoundRobinAssignDialog = lazy(() => import("@/components/RoundRobinAssignDialog").then(m => ({ default: m.RoundRobinAssignDialog })));
 
 export { parseSafeDate, safeFormatDate };
 
@@ -512,13 +516,6 @@ function BulkStageChangeDialog({
 }
 
 // ── Main Component ───────────────────────────────────────────────────────────
-const EMPTY_LEAD_FORM = {
-  name: "", email: "", phone: "", company: "", source: "Website", value: "",
-  lead_type: "Herbal & Ayurvedic", address: "", cx_comment: "",
-  budget: "₹50k - ₹1l", stage: DEFAULT_LEAD_STAGE, sub_stage: "", remark: "",
-  temperature: "warm",
-};
-
 export default function Leads() {
   const { user } = useAuth();
   const location = useLocation();
@@ -630,7 +627,6 @@ export default function Leads() {
       const isAdmin = !!canAssignRef.current;
       
       const firstPageSize = 50;
-      const BATCH_SIZE = 500;
       let firstQuery = supabase
         .from("leads")
         .select("*", { count: "exact" })
@@ -666,99 +662,18 @@ export default function Leads() {
         return rows;
       }
 
-      // ⚡ STEP 2: Concurrently fetch ALL remaining leads without skipping rows even if server max-rows < BATCH_SIZE
-      const allRows: DbLead[] = [...firstRows];
-      let currentOffset = firstRows.length;
-      const PARALLEL_WAVE_SIZE = 4;
-      let hasMore = true;
-
-      while (hasMore) {
-        const waveRanges: { from: number; to: number }[] = [];
-        for (let i = 0; i < PARALLEL_WAVE_SIZE; i++) {
-          const from = currentOffset + (i * BATCH_SIZE);
-          if (typeof totalCount === "number" && from >= totalCount) {
-            break;
-          }
-          waveRanges.push({ from, to: from + BATCH_SIZE - 1 });
+      const allRows = await loadRemainingLeads(firstRows, totalCount, async (from, to) => {
+        let query = supabase.from("leads").select("*")
+          .order("created_at", { ascending: false }).order("id")
+          .range(from, to);
+        if (!isAdmin && userRef.current?.id) {
+          query = query.eq("assigned_to", userRef.current.id);
         }
-
-        if (waveRanges.length === 0) {
-          break;
-        }
-
-        const wavePromises = waveRanges.map(async ({ from, to }) => {
-          let q = supabase
-            .from("leads")
-            .select("*")
-            .order("created_at", { ascending: false }).order("id")
-            .range(from, to);
-
-          if (!isAdmin && userRef.current?.id) {
-            q = q.eq("assigned_to", userRef.current.id);
-          }
-
-          const { data, error } = await q.abortSignal(controller.signal);
-          if (error) throw error;
-          return { from, rows: (data as DbLead[]) || [] };
-        });
-
-        const waveResults = await Promise.all(wavePromises);
-        if (request !== activeFetch.current) return [];
-
-        let hitServerCapMidWave = false;
-        let lastContiguousEnd = currentOffset;
-
-        for (let i = 0; i < waveResults.length; i++) {
-          const { from, rows: batch } = waveResults[i];
-          if (from !== lastContiguousEnd) {
-            // Earlier batch returned fewer rows than requested, leaving a gap; stop accepting later wave slices and resume sequentially from lastContiguousEnd.
-            hitServerCapMidWave = true;
-            break;
-          }
-          if (batch.length > 0) {
-            allRows.push(...batch);
-            lastContiguousEnd += batch.length;
-          }
-          if (batch.length < BATCH_SIZE) {
-            if (typeof totalCount === "number" && lastContiguousEnd < totalCount && batch.length > 0) {
-              hitServerCapMidWave = true;
-            } else {
-              hasMore = false;
-            }
-            break;
-          }
-        }
-
-        currentOffset = lastContiguousEnd;
-        if (typeof totalCount === "number" && currentOffset >= totalCount) {
-          hasMore = false;
-        }
-
-        // Sequential gap-free fallback if server max-rows < BATCH_SIZE
-        while (hasMore && hitServerCapMidWave) {
-          let q = supabase
-            .from("leads")
-            .select("*")
-            .order("created_at", { ascending: false }).order("id")
-            .range(currentOffset, currentOffset + BATCH_SIZE - 1);
-          if (!isAdmin && userRef.current?.id) {
-            q = q.eq("assigned_to", userRef.current.id);
-          }
-          const { data, error } = await q.abortSignal(controller.signal);
-          if (error) throw error;
-          if (request !== activeFetch.current) return [];
-          const seqRows = (data as DbLead[]) || [];
-          if (seqRows.length === 0) {
-            hasMore = false;
-            break;
-          }
-          allRows.push(...seqRows);
-          currentOffset += seqRows.length;
-          if (typeof totalCount === "number" && currentOffset >= totalCount) {
-            hasMore = false;
-          }
-        }
-      }
+        const { data, error } = await query.abortSignal(controller.signal);
+        if (error) throw error;
+        return (data ?? []) as DbLead[];
+      });
+      if (request !== activeFetch.current) return [];
 
       const finalRows = mergeLeadChanges(dedupeLeads(allRows), changesDuringFetch.current);
       queryClient.setQueryData(syncKey, Date.now());
@@ -789,12 +704,18 @@ export default function Leads() {
         void fetchLeads(leadsRef.current.length > 0);
       }
     };
-    const onVisible = () => refreshIfStale(30_000);
-    onVisible();
-    document.addEventListener("visibilitychange", onVisible);
-    const pollId = window.setInterval(() => refreshIfStale(realtimeConnected.current ? 300_000 : 30_000), 30_000);
+    // A tab switch alone doesn't require downloading every row again.
+    let firstVisit = true;
+    const refresh = () => {
+      if (document.hidden) return;
+      refreshIfStale(!firstVisit && realtimeConnected.current ? 300_000 : 30_000);
+      firstVisit = false;
+    };
+    refresh();
+    document.addEventListener("visibilitychange", refresh);
+    const pollId = window.setInterval(refresh, 30_000);
     return () => {
-      document.removeEventListener("visibilitychange", onVisible);
+      document.removeEventListener("visibilitychange", refresh);
       window.clearInterval(pollId);
       activeFetch.current = activeFetch.current + 1;
       fetchController.current?.abort();
@@ -862,6 +783,10 @@ export default function Leads() {
       .subscribe((status) => {
         if (cancelled) return;
         realtimeConnected.current = status === "SUBSCRIBED";
+        if (!realtimeConnected.current) {
+          // Reconcile missed events after a connection interruption.
+          queryClient.removeQueries({ queryKey: ["leads-last-full-sync", user.id] });
+        }
         if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
           console.error("Leads realtime connection issue:", status);
         }
@@ -873,7 +798,7 @@ export default function Leads() {
       window.clearTimeout(flushTimer);
       supabase.removeChannel(channel);
     };
-  }, [user?.id, setLeads]);
+  }, [user?.id, setLeads, queryClient]);
 
   const [filterStatus, setFilterStatus]     = useState("all");
   const [filterStage, setFilterStage]       = useState("all");
@@ -924,7 +849,6 @@ export default function Leads() {
     converted: "✅ Converted Leads",
   };
 
-  const [form, setForm] = useState(EMPTY_LEAD_FORM);
 
   const invalidateDashboardCounts = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["admin", "dashboard-summary"] });
@@ -1138,62 +1062,6 @@ export default function Leads() {
     }
     setSearchParams({}, { replace: true });
   }, [searchParams, setSearchParams, leads, syncState]);
-
-  const handleAddLead = useCallback(async () => {
-    if (!form.name || !form.email) { 
-      toast.error("Name and Email are required"); 
-      return; 
-    }
-    
-    try {
-      if (!user?.id) throw new Error("Sign in to add a lead.");
-      const assign_date = new Date().toISOString();
-
-      await checkLeadRecipient(user.id);
-      const payload = {
-        user_id: user.id,
-        name: form.name, 
-        email: form.email, 
-        phone: form.phone || null, 
-        company: form.company || null,
-        source: form.source, 
-        value: Number(form.value) || 0, 
-        status: "new" as const,
-        lead_type: form.lead_type, 
-        address: form.address || null, 
-        cx_comment: form.cx_comment || null,
-        budget: form.budget, 
-        stage: form.stage, 
-        sub_stage: form.sub_stage || null, 
-        remark: form.remark || null,
-        temperature: form.temperature,
-        assigned_to: user?.id || null,
-        assign_date,
-      };
-
-      const { data, error } = await supabase
-        .from("leads")
-        .insert(payload)
-        .select("*")
-        .single();
-      
-      if (error) throw error;
-
-      // Instant UI update (no full reload)
-      if (data) {
-        setLeads(prev => dedupeLeads([{ ...data, stage: data.stage === "New" ? "new" : data.stage }, ...prev]));
-      }
-      
-      setForm(EMPTY_LEAD_FORM);
-      setDialogOpen(false);
-      invalidateDashboardCounts();
-      toast.success("Lead added & assigned to you");
-    } catch (error: unknown) {
-      console.error("Add lead error:", error);
-      toast.error(errorMessage(error, "Failed to add lead"));
-      await fetchLeads(true);
-    }
-  }, [form, fetchLeads, user?.id, invalidateDashboardCounts, setLeads]);
 
   const handleBulkDelete = useCallback(async () => {
     if (selectedIds.size === 0) return;
@@ -1503,11 +1371,6 @@ export default function Leads() {
     () => partitionImportDuplicates(leads, uploadPreview),
     [leads, uploadPreview],
   );
-
-  const addLeadDuplicates = useMemo(() => {
-    if (!dialogOpen) return [];
-    return findDuplicateLeads(leads, { phone: form.phone, email: form.email });
-  }, [dialogOpen, leads, form.phone, form.email]);
 
   const handleFileUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1980,8 +1843,8 @@ export default function Leads() {
             void fetchLeads(true);
           }
         }} />}
-      {canAssign && (
-        <RoundRobinAssignDialog
+      {canAssign && roundRobinOpen && (
+        <Suspense fallback={<span role="status">Loading...</span>}><RoundRobinAssignDialog
           open={roundRobinOpen}
           leadIds={roundRobinLeadIds}
           profiles={typedProfiles}
@@ -1989,7 +1852,7 @@ export default function Leads() {
           assignedCounts={employeeLeadStats.assignedCounts}
           onClose={() => setRoundRobinOpen(false)}
           onDistribute={handleRoundRobinDistribute}
-        />
+        /></Suspense>
       )}
       <LostLeadDialog
         lead={lostLeadDialog}
@@ -2140,116 +2003,18 @@ export default function Leads() {
             </DialogContent>
           </Dialog>
 
-          <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-            <DialogTrigger asChild>
-              <Button size="sm" className="flex-1 sm:flex-none"><Plus className="mr-2 h-4 w-4" />Add Lead</Button>
-            </DialogTrigger>
-            <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
-              <DialogHeader><DialogTitle>Add New Lead</DialogTitle></DialogHeader>
-              {addLeadDuplicates.length > 0 && (
-                <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex items-center justify-between gap-2">
-                  <span>
-                    Possible duplicate: <strong>{addLeadDuplicates[0].name}</strong>
-                    {addLeadDuplicates[0].phone ? ` (${addLeadDuplicates[0].phone})` : ""} already exists.
-                  </span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs bg-white"
-                    onClick={() => {
-                      setDialogOpen(false);
-                      openLeadDetail(addLeadDuplicates[0]);
-                    }}
-                  >
-                    Open Existing
-                  </Button>
-                </div>
-              )}
-              <div className="grid gap-4 py-4 sm:grid-cols-2">
-                {[
-                  { label: "Name *",    key: "name"    },
-                  { label: "Email *",   key: "email"   },
-                  { label: "Number",    key: "phone"   },
-                  { label: "Company",   key: "company" },
-                  { label: "City / Address",   key: "address" },
-                  { label: "Value (₹)", key: "value"   },
-                ].map(f => (
-                  <div key={f.key} className="grid gap-2">
-                    <Label>{f.label}</Label>
-                    <Input value={form[f.key as keyof typeof form]} onChange={e => setForm({ ...form, [f.key]: e.target.value })} />
-                  </div>
-                ))}
-                <div className="grid gap-2">
-                  <Label>Lead Type</Label>
-                  <Select value={form.lead_type} onValueChange={v => setForm({ ...form, lead_type: v })}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>{LEAD_TYPES.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
-                  </Select>
-                </div>
-                <div className="grid gap-2">
-                  <Label>Budget</Label>
-                  <Select value={form.budget} onValueChange={v => setForm({ ...form, budget: v })}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>{BUDGETS.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
-                  </Select>
-                </div>
-                <div className="grid gap-2">
-                  <Label>Lead Temperature</Label>
-                  <Select value={form.temperature} onValueChange={v => setForm({ ...form, temperature: v })}>
-                    <SelectTrigger><SelectValue placeholder="Select temperature" /></SelectTrigger>
-                    <SelectContent>
-                      {LEAD_TEMPERATURE.map(t => (
-                        <SelectItem key={t.value} value={t.value}>
-                          {t.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="grid gap-2">
-                  <Label>Brand Stage</Label>
-                  <Select value={form.stage} onValueChange={v => setForm({ ...form, stage: v, sub_stage: "" })}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>{LEAD_STAGES.map(s => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent>
-                  </Select>
-                </div>
-                <div className="grid gap-2">
-                  <Label>Sub Stage</Label>
-                  <Select value={form.sub_stage || "none"} onValueChange={v => setForm({ ...form, sub_stage: v === "none" ? "" : v })}>
-                    <SelectTrigger><SelectValue placeholder="Select sub stage" /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">-- None --</SelectItem>
-                      {getSubStagesForStage(form.stage).map(s => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="grid gap-2">
-                  <Label>Source</Label>
-                  <Select value={form.source} onValueChange={v => setForm({ ...form, source: v })}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {["Website","Referral","LinkedIn","Cold Call","Trade Show","Excel Import","WhatsApp","Facebook Ads","Google Ads"].map(s =>
-                        <SelectItem key={s} value={s}>{s}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="grid gap-2 sm:col-span-2">
-                  <Label>Remark (for call scheduling, e.g., "call at 2:30 PM")</Label>
-                  <Textarea 
-                    value={form.remark} 
-                    onChange={e => setForm({ ...form, remark: e.target.value })} 
-                    placeholder="Add remarks or schedule calls (e.g., call at 2:30 PM)..." 
-                  />
-                </div>
-                <div className="grid gap-2 sm:col-span-2">
-                  <Label>CX Comment</Label>
-                  <Textarea value={form.cx_comment} onChange={e => setForm({ ...form, cx_comment: e.target.value })} placeholder="Customer interaction notes..." />
-                </div>
-                <Button onClick={handleAddLead} className="mt-2 sm:col-span-2">Add Lead</Button>
-              </div>
-            </DialogContent>
-          </Dialog>
+          <AddLeadDialog
+            dialogOpen={dialogOpen}
+            setDialogOpen={setDialogOpen}
+            leads={leads}
+            openLeadDetail={openLeadDetail}
+            onCreated={row => {
+              const change: LeadChange<DbLead> = { kind: "insert", row };
+              changesDuringFetch.current?.push(change);
+              setLeads(prev => mergeLeadChanges(prev, [change]));
+              invalidateDashboardCounts();
+            }}
+          />
         </div>
       </div>
 
@@ -2476,7 +2241,7 @@ export default function Leads() {
         </CardContent>
       </Card>
 
-      <LeadKanbanBoard
+      <Suspense fallback={<span role="status">Loading...</span>}><LeadKanbanBoard
         leads={matchingLeads.filter(l => !isDeletedLead(l))}
         getProfileName={getProfileName}
         onOpenLead={openLeadDetail}
@@ -2484,19 +2249,19 @@ export default function Leads() {
           await handleUpdateStageFromDetail(leadId, nextStage, "");
         }}
         onLogCall={(leadId, phone) => logActivity(leadId, "called", phone)}
-      />
+      /></Suspense>
 
       </>}
       {section === "followups" && <FollowUpSection leads={matchingLeads.filter(l => !isDeletedLead(l))} onOpenLead={openLeadDetail} />}
 
       {section === "assigned_report" && canAssign && (
-        <DayWiseAssignmentsTab
+        <Suspense fallback={<span role="status">Loading...</span>}><DayWiseAssignmentsTab
           leads={leads}
           profiles={typedProfiles}
           getProfileName={getProfileName}
           onOpenLead={openLeadDetail}
           onFilterEmployeeLeads={(userId) => focusEmployee(userId)}
-        />
+        /></Suspense>
       )}
 
       {isLeadTableSection && <Card>
@@ -2842,24 +2607,17 @@ export default function Leads() {
                               <StagePill stage={lead.stage} subStage={lead.sub_stage} />
                             ) : (
                               <div className="flex flex-col gap-0.5">
-                                <Select
+                                <select
+                                  className="h-7 w-[112px] rounded-md border border-input bg-background px-1 text-xs font-medium"
+                                  aria-label={`Stage for ${lead.name}`}
                                   value={lead.stage || "new"}
-                                  onValueChange={(v) => void handleUpdateStageFromDetail(lead.id, v, "")}
+                                  onChange={e => void handleUpdateStageFromDetail(lead.id, e.target.value, "")}
                                 >
-                                  <SelectTrigger
-                                    className="h-7 w-[112px] text-xs px-2 font-medium"
-                                    aria-label={`Stage for ${lead.name}`}
-                                  >
-                                    <SelectValue>{formatStageLabel(lead.stage || "new")}</SelectValue>
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    {LEAD_STAGES.map(s => (
-                                      <SelectItem key={s.value} value={s.value} className="text-xs">
-                                        {s.icon} {s.label}
-                                      </SelectItem>
-                                    ))}
-                                  </SelectContent>
-                                </Select>
+                                  {lead.stage && !LEAD_STAGES.some(s => s.value === lead.stage) && (
+                                    <option value={lead.stage}>{formatStageLabel(lead.stage)}</option>
+                                  )}
+                                  {LEAD_STAGES.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
+                                </select>
                                 {lead.sub_stage && (
                                   <span className="text-[10px] text-muted-foreground pl-1">{formatStageLabel(lead.sub_stage)}</span>
                                 )}
@@ -2873,24 +2631,14 @@ export default function Leads() {
                             {section === "deleted" ? (
                               <TemperatureBadge temperature={lead.temperature} />
                             ) : (
-                              <Select
+                              <select
+                                className="h-7 w-[96px] rounded-md border border-input bg-background px-1 text-xs"
+                                aria-label={`Temperature for ${lead.name}`}
                                 value={lead.temperature || "warm"}
-                                onValueChange={(v) => void handleTemperatureUpdate(lead.id, v)}
+                                onChange={e => void handleTemperatureUpdate(lead.id, e.target.value)}
                               >
-                                <SelectTrigger
-                                  className="h-7 w-[96px] text-xs px-2"
-                                  aria-label={`Temperature for ${lead.name}`}
-                                >
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {LEAD_TEMPERATURE.map(t => (
-                                    <SelectItem key={t.value} value={t.value} className="text-xs">
-                                      {t.label}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
+                                {LEAD_TEMPERATURE.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+                              </select>
                             )}
                           </TableCell>
                           <TableCell><FollowupPill nextCallDate={lead.next_call_date} /></TableCell>
@@ -3016,7 +2764,7 @@ export default function Leads() {
         <EmployeeLeadCountModal leads={matchingLeads} profiles={typedProfiles} open={empModalOpen} onClose={() => setEmpModalOpen(false)} onFilterByEmployee={(userId) => { setEmployeeFilter(userId); setFilterAssignment("all"); setSection("directory"); }} />
       )}
 
-      <LeadDetailDrawer
+      {detailLead && <Suspense fallback={<span role="status">Loading...</span>}><LeadDetailDrawer
         lead={detailLead}
         leadsList={dashboardLeads}
         currentUserId={user?.id}
@@ -3030,7 +2778,7 @@ export default function Leads() {
         onUpdateTemperature={handleTemperatureUpdate}
         onPatchLead={patchLead}
         onLogActivity={logActivity}
-      />
+      /></Suspense>}
 
       <Dialog open={!!editLead} onOpenChange={() => setEditLead(null)}>
         <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">

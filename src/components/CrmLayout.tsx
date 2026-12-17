@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { useMyProfile } from "@/hooks/useMyProfile";
 import { useQueryClient } from "@tanstack/react-query";
 import { PROJECT_SCHEDULE_EVENT } from "@/lib/projectSchedule";
@@ -9,9 +10,7 @@ import { CrmSidebar } from "@/components/CrmSidebar";
 import { ConfirmDialogProvider } from "@/components/ConfirmDialog";
 import { HelpGuideDialog } from "@/components/HelpGuideDialog";
 import { NotificationsBell } from "@/components/NotificationsBell";
-import { ProjectScheduleAlert } from "@/components/ProjectScheduleAlert";
 import { LeadCallReminderPopup } from "@/components/LeadCallReminderPopup";
-import { GlobalCommandPalette } from "@/components/GlobalCommandPalette";
 import { ChevronRight, LogOut, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -19,6 +18,9 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Link, useLocation } from "react-router-dom";
+
+const GlobalCommandPalette = lazy(() => import("@/components/GlobalCommandPalette").then(m => ({ default: m.GlobalCommandPalette })));
+const ProjectScheduleAlert = lazy(() => import("@/components/ProjectScheduleAlert").then(m => ({ default: m.ProjectScheduleAlert })));
 
 interface CrmLayoutProps { children: React.ReactNode; roles: readonly string[]; }
 
@@ -47,6 +49,17 @@ export function CrmLayout({ children, roles }: CrmLayoutProps) {
 
   const { pathname } = useLocation();
   const [commandOpen, setCommandOpen] = useState(false);
+  useEffect(() => {
+    const toggleSearch = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setCommandOpen(current => !current);
+      }
+    };
+    window.addEventListener("keydown", toggleSearch);
+    return () => window.removeEventListener("keydown", toggleSearch);
+  }, []);
+
   const titles: Record<string, string> = {
     "my-day": "My Day",
     leads: "Leads",
@@ -117,12 +130,14 @@ export function CrmLayout({ children, roles }: CrmLayoutProps) {
               </Button>
             </div>
           </header>
-          <ProjectScheduleAlert roles={roles} />
+          {roles.some(role => ["admin", "owner", "super_admin"].includes(role.trim().toLowerCase())) && (
+            <Suspense fallback={null}><ProjectScheduleAlert roles={roles} /></Suspense>
+          )}
           <main className="crm-main flex-1 min-w-0 p-4 sm:p-6 xl:p-8">{children}</main>
         </div>
       </div>
       <LeadCallReminderPopup />
-      <GlobalCommandPalette roles={roles} open={commandOpen} onOpenChange={setCommandOpen} />
+      {commandOpen && <Suspense fallback={null}><GlobalCommandPalette roles={roles} open onOpenChange={setCommandOpen} /></Suspense>}
     </SidebarProvider>
       </ConfirmDialogProvider>
     </TooltipProvider>

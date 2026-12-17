@@ -37,35 +37,8 @@ export function WhatsAppTemplateMenu({
   size = "sm",
   onSend,
 }: WhatsAppTemplateMenuProps) {
-  const { user } = useAuth();
-  const profile = useMyProfile();
-
-  const { data: customTemplates = [] } = useQuery({
-    queryKey: ["templates", "whatsapp"],
-    enabled: !!user,
-    staleTime: 5 * 60_000,
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("templates")
-        .select("id,name,body")
-        .eq("type", "whatsapp")
-        .eq("is_active", true)
-        .order("name");
-      if (error) return [] as WhatsAppTemplate[];
-      return (data ?? [])
-        .filter((t) => !!t.body)
-        .map((t) => ({ id: t.id, name: t.name, body: t.body || "" }));
-    },
-  });
-
-  const templates = useMemo(
-    () => (customTemplates.length > 0 ? [...customTemplates, ...DEFAULT_WHATSAPP_TEMPLATES] : DEFAULT_WHATSAPP_TEMPLATES),
-    [customTemplates],
-  );
-
   if (!phone) return null;
 
-  const senderName = profile.data?.display_name || "BanegaBrand Team";
 
   const openChat = (templateName: string, message?: string) => {
     const url = buildWhatsAppUrl(phone, message);
@@ -98,24 +71,7 @@ export function WhatsAppTemplateMenu({
       <DropdownMenuContent align="end" className="w-64">
         <DropdownMenuLabel className="text-xs">Send WhatsApp Template</DropdownMenuLabel>
         <DropdownMenuSeparator />
-        {templates.map((tpl) => {
-          const filled = fillWhatsAppTemplate(tpl.body, {
-            name: leadName,
-            company,
-            sender: senderName,
-            lead_type: leadType,
-          });
-          return (
-            <DropdownMenuItem
-              key={tpl.id}
-              onClick={() => openChat(tpl.name, filled)}
-              className="flex flex-col items-start gap-0.5 py-2 cursor-pointer"
-            >
-              <span className="font-medium text-xs">{tpl.name}</span>
-              <span className="text-[11px] text-muted-foreground line-clamp-2">{filled}</span>
-            </DropdownMenuItem>
-          );
-        })}
+        <TemplateItems leadName={leadName} company={company} leadType={leadType} openChat={openChat} />
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => openChat("Blank Chat")} className="cursor-pointer text-xs">
           <ExternalLink className="mr-2 h-3.5 w-3.5" />
@@ -126,3 +82,57 @@ export function WhatsAppTemplateMenu({
   );
 }
 
+
+function TemplateItems({ leadName, company, leadType, openChat }: Pick<WhatsAppTemplateMenuProps, "leadName" | "company" | "leadType"> & {
+  openChat: (name: string, message: string) => void;
+}) {
+  const { user } = useAuth();
+  const profile = useMyProfile();
+
+  const { data: customTemplates = [] } = useQuery({
+    queryKey: ["templates", "whatsapp"],
+    enabled: !!user,
+    staleTime: 5 * 60_000,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("templates")
+        .select("id,name,body")
+        .eq("type", "whatsapp")
+        .eq("is_active", true)
+        .order("name");
+      if (error) return [] as WhatsAppTemplate[];
+      return (data ?? [])
+        .filter((t) => !!t.body)
+        .map((t) => ({ id: t.id, name: t.name, body: t.body || "" }));
+    },
+  });
+
+  const templates = useMemo(
+    () => (customTemplates.length > 0 ? [...customTemplates, ...DEFAULT_WHATSAPP_TEMPLATES] : DEFAULT_WHATSAPP_TEMPLATES),
+    [customTemplates],
+  );
+
+  const senderName = profile.data?.display_name || "BanegaBrand Team";
+  return (
+    <>
+      {templates.map((tpl) => {
+        const filled = fillWhatsAppTemplate(tpl.body, {
+          name: leadName,
+          company,
+          sender: senderName,
+          lead_type: leadType,
+        });
+        return (
+          <DropdownMenuItem
+            key={tpl.id}
+            onClick={() => openChat(tpl.name, filled)}
+            className="flex flex-col items-start gap-0.5 py-2 cursor-pointer"
+          >
+            <span className="font-medium text-xs">{tpl.name}</span>
+            <span className="text-[11px] text-muted-foreground line-clamp-2">{filled}</span>
+          </DropdownMenuItem>
+        );
+      })}
+    </>
+  );
+}

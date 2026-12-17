@@ -2,7 +2,6 @@ import { useMemo, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Phone, Eye } from "lucide-react";
 import {
   formatCurrency,
@@ -143,25 +142,17 @@ export function LeadKanbanBoard({
                       </div>
 
                       <div className="flex items-center justify-between gap-1 pt-1 border-t">
-                        <Select
+                        <select
+                          aria-label={`Stage for ${lead.name}`}
+                          className="h-6 text-[11px] w-[120px] px-2 rounded-md border border-input bg-background"
                           value={lead.stage || "new"}
-                          onValueChange={(nextStage) => {
-                            if (nextStage !== lead.stage) {
-                              void onStageChange(lead.id, nextStage);
-                            }
-                          }}
+                          onChange={e => void onStageChange(lead.id, e.target.value)}
                         >
-                          <SelectTrigger className="h-6 text-[11px] w-[120px] px-2">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {LEAD_STAGES.map((s) => (
-                              <SelectItem key={s.value} value={s.value} className="text-xs">
-                                {s.label}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                          {lead.stage && !LEAD_STAGES.some(s => s.value === lead.stage) && (
+                            <option value={lead.stage}>{lead.stage}</option>
+                          )}
+                          {LEAD_STAGES.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
+                        </select>
                         <div className="flex items-center gap-1">
                           {lead.phone && (
                             <Button size="icon" variant="ghost" className="h-6 w-6" asChild>

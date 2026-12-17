@@ -470,9 +470,23 @@ test("command palette, slide-over drawer, inline stage edit and conversion autom
   await page.keyboard.press("Escape");
 
   // Inline stage update on Alpha Brand -> Converted triggers auto project creation
-  await page.getByRole("combobox", { name: "Stage for Alpha Brand" }).click();
-  await page.getByRole("option", { name: /Converted/ }).click();
+  await page.getByRole("combobox", { name: "Stage for Alpha Brand" }).selectOption("converted");
   await expect.poll(() => writes.some(w => w === "POST projects")).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test("lead table defers WhatsApp templates until the menu opens", async ({ page }) => {
+  const { reads, errors } = await mockWorkspace(page, [
+    { id: "demo", name: "Demo", phone: "9876543210", stage: "new", status: "new", created_at: now },
+  ]);
+  const templateReads = () => reads.filter(url => url.pathname.endsWith("/templates")).length;
+  await page.goto("/leads");
+  const menu = page.getByRole("button", { name: "WhatsApp Demo" });
+  await expect(menu).toBeVisible();
+  expect(templateReads()).toBe(0);
+  await menu.click();
+  await expect(page.getByText("Open blank WhatsApp chat")).toBeVisible();
+  await expect.poll(templateReads).toBe(1);
   expect(errors).toEqual([]);
 });
 

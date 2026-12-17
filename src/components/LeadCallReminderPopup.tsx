@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { BellRing, Clock, ExternalLink, Phone, X } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
@@ -147,49 +147,36 @@ export function LeadCallReminderPopup() {
     };
   }, [user?.id, fetchUserLeads]);
 
+  const scheduledCalls = useMemo(() => leads.flatMap(lead => {
+    const info = getScheduledCallDateTime(lead);
+    return info ? [{ lead, ...info, key: lead.id + "_" + info.scheduledAt.getTime() }] : [];
+  }).sort((a, b) => a.scheduledAt.getTime() - b.scheduledAt.getTime()), [leads]);
+
   const evaluateDueReminders = useCallback(() => {
     const nowMs = Date.now();
     const dismissed = readJsonMap<boolean>(DISMISSED_STORAGE_KEY);
     const snoozed = readJsonMap<number>(SNOOZED_STORAGE_KEY);
 
-    const due: DueReminder[] = [];
-    for (const lead of leads) {
-      if (lead.stage === "converted" || lead.stage === "lost") continue;
-      const info = getScheduledCallDateTime(lead);
-      if (!info) continue;
-
-      const scheduledMs = info.scheduledAt.getTime();
-      const diffMs = nowMs - scheduledMs;
-      if (diffMs < 0 || diffMs > DUE_WINDOW_MS) continue;
-
-      const key = `${lead.id}_${scheduledMs}`;
-      if (dismissed[key]) continue;
-      if (snoozed[key] && nowMs < snoozed[key]) continue;
-
-      due.push({
-        key,
-        lead,
-        scheduledAt: info.scheduledAt,
-        timeLabel: info.timeLabel,
-        sourceText: info.sourceText,
-      });
-    }
-
-    due.sort((a, b) => a.scheduledAt.getTime() - b.scheduledAt.getTime());
-    setDueReminders(due);
+    const due = scheduledCalls.filter(({ scheduledAt, key }) => {
+      const age = nowMs - scheduledAt.getTime();
+      return age >= 0 && age <= DUE_WINDOW_MS && !dismissed[key] && !(nowMs < snoozed[key]);
+    });
+    setDueReminders(previous => previous.length === due.length && previous.every((item, i) => item === due[i])
+      ? previous : due);
 
     const hasNew = due.some((r) => !chimePlayedForKeysRef.current.has(r.key));
     if (hasNew) {
       due.forEach((r) => chimePlayedForKeysRef.current.add(r.key));
       playReminderChime();
     }
-  }, [leads]);
+  }, [scheduledCalls]);
 
   useEffect(() => {
     evaluateDueReminders();
+    if (!scheduledCalls.length) return;
     const timer = window.setInterval(evaluateDueReminders, 10_000);
     return () => window.clearInterval(timer);
-  }, [evaluateDueReminders]);
+  }, [evaluateDueReminders, scheduledCalls.length]);
 
   const handleCut = (key: string) => {
     const dismissed = readJsonMap<boolean>(DISMISSED_STORAGE_KEY);
